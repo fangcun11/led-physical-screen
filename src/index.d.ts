@@ -161,6 +161,35 @@ export class LedScreen {
   dispose(): void;
 }
 
+export interface VirtualCanvasOptions extends LedScreenOptions {
+  /** 是否自动启动内部 requestAnimationFrame 循环（默认 true）。 */
+  autoStart?: boolean;
+  /** 是否自动按视口布局真实 canvas 并跟随 resize（默认 true）。 */
+  autoLayout?: boolean;
+  /** 传给内部 2D canvas 的上下文属性（默认已启用 willReadFrequently）。 */
+  contextAttributes?: CanvasRenderingContext2DSettings;
+}
+
+export class VirtualCanvas {
+  constructor(displayCanvas: HTMLCanvasElement, options?: VirtualCanvasOptions);
+  /** 构造时传入的真实 canvas（最终 LED 画面输出到这里）。 */
+  readonly displayCanvas: HTMLCanvasElement;
+  /** 内部逻辑分辨率 2D 画布（绘制表面，不插入 DOM）。 */
+  readonly canvas: HTMLCanvasElement;
+  readonly led: LedScreen;
+  readonly width: number;
+  readonly height: number;
+  getContext(contextId: '2d', options?: CanvasRenderingContext2DSettings): CanvasRenderingContext2D;
+  invalidate(): this;
+  start(): this;
+  stop(): void;
+  layout(viewportW?: number, viewportH?: number, dpr?: number): this;
+  setResolution(width: number, height: number): ResolutionInfo;
+  step(now?: number): boolean;
+  flush(now?: number): boolean;
+  dispose(): void;
+}
+
 export interface FontSpec {
   readonly font: string;
   readonly asc: number;

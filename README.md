@@ -53,6 +53,12 @@
 - 基础手势：`tap` / `doubleTap` / `longPress`；支持 `inject()` 合成触摸用于脚本与自动化测试
 - 演示页原有“双击切换画面 / 长按开关参数面板”已迁移到 `TouchPanel`，交互语义保持不变
 
+**虚拟画布（VirtualCanvas）**
+
+- `new VirtualCanvas(realCanvas, options)`：传入页面上的真实 canvas，内部自动创建逻辑分辨率 2D 画布与 `LedScreen`；调用方只画 2D，采样、扫描线调度、物理模拟、自动布局和输出到真实 canvas 全部由它接管
+- 2D 上下文带绘制脏标记：只有调用绘制方法后才在下一帧采样提交，内容与上一帧相同时不重复触发扫描线；内部 `willReadFrequently` 避免 GPU 读回停顿
+- 支持 `setResolution()`、`layout()`、`flush()`、`invalidate()`、`step()`、`start()` / `stop()` 与 `dispose()`；演示页 `?virtual=1` 可查看 VirtualCanvas 示例
+
 ## 快速开始
 
 要求 Node.js ≥ 22.12（开发/构建工具链要求；运行产物只需要支持 WebGL2 的浏览器）。
@@ -76,6 +82,7 @@ npm run preview  # 预览 dist/
 │   ├── constants.js           # 默认分辨率、模组尺寸、分辨率校验/预设、调色板、视图枚举
 │   ├── hardware.js            # 硬件参数默认值、范围、按分辨率缩放、URL 参数解析
 │   ├── LedScreen.js           # WebGL2 物理仿真引擎（6 个渲染 Pass + 动态状态）
+│   ├── VirtualCanvas.js       # 逻辑分辨率虚拟 2D 画布 → LedScreen → 真实 canvas 自动输出
 │   ├── shaders/
 │   │   ├── vertex.js
 │   │   ├── emit.js            # Pass 1: 驱动/校准/BCM/缺陷/热/电源/老化/拖尾 → HDR
@@ -89,11 +96,13 @@ npm run preview  # 预览 dist/
 │   ├── input/
 │   │   └── TouchPanel.js      # 逻辑坐标映射 + 原始触摸 + tap/doubleTap/longPress
 │   └── demo/
-│       ├── main.js            # 演示页启动、触摸接线、分辨率切换、requestAnimationFrame 调度
+│       ├── main.js            # 演示页入口（默认加载 player.js，?virtual 加载 virtual.js）
+│       ├── player.js          # 原播放页启动、触摸接线、分辨率切换、requestAnimationFrame 调度
+│       ├── virtual.js         # VirtualCanvas 2D 绘制示例（?virtual=1）
 │       ├── scenes.js          # 播放页 / 纯色卡 / 驱动测试卡（多分辨率适配）
 │       ├── panel.js           # 硬件参数面板 + 分辨率选择
 │       └── styles/            # 页面样式 + 内嵌字体的 @font-face
-├── tests/                     # Vitest 单元测试（硬件/字体/缓冲/着色器/触摸/分辨率/演示场景）
+├── tests/                     # Vitest 单元测试（硬件/字体/缓冲/着色器/触摸/分辨率/演示场景/虚拟画布）
 ├── .github/workflows/ci.yml   # GitHub Actions：npm ci + test + build
 ├── docs/preview.jpg           # README 预览图
 ├── licenses/                  # 第三方字体许可证
@@ -160,6 +169,7 @@ led.setHardware({
 | 导出 | 说明 |
 | --- | --- |
 | `LedScreen` | WebGL2 物理屏引擎：`getResolution()` / `setResolution()` / `setHardware()` / `getHardware()` / `presentScene()` / `submitFrame()` / `advance()` / `maybeRender()` / `layout()` / `setExposure()` / `clearBurnIn()` / `resetHardware()` / `getState()` / `dispose()` |
+| `VirtualCanvas` | 虚拟画布：`new VirtualCanvas(realCanvas, options)` 后只用 `getContext('2d')` 绘制；自动完成采样、物理渲染、布局与输出。`setResolution()` / `layout()` / `flush()` / `invalidate()` / `step()` / `start()` / `stop()` / `dispose()` |
 | `SceneBuffer` | 包装当前分辨率 RGBA 驱动缓冲：`pixel()` / `rect()` / `clear()` / `copyFrom()` / `drawBitmap()` / `drawText()`（支持 `{ width, height }` 与整数缩放参数） |
 | `TouchPanel` | 逻辑触摸面板：`setResolution()` / `on('touch' \| 'tap' \| 'doubleTap' \| 'longPress')` / `off()` / `inject()` / `dispose()` |
 | `DotFont` | 浏览器端将 10px/12px 字体烘焙为 1-bit 点阵字形；`glyph()` / `textWidth()` / `ready()` |
@@ -296,6 +306,50 @@ touch.on('longPress', () => {
 });
 ```
 
+## 虚拟画布（VirtualCanvas）
+
+不想手动维护 RGBA 驱动缓冲时，可以用 `VirtualCanvas`：构造时传入页面上的真实 canvas，之后只把它当普通 2D canvas 绘制，LED 画面会自动渲染回真实 canvas。
+
+```js
+import { VirtualCanvas, TouchPanel } from './src/index.js';
+
+const realCanvas = document.querySelector('#gl');
+const vc = new VirtualCanvas(realCanvas, {
+  resolution: { width: 128, height: 256 }, // 逻辑网格，也是虚拟 2D 画布的像素尺寸
+  hardware: { daylight: 1 },
+  exposure: 0.5,
+});
+
+const ctx = vc.getContext('2d');
+const touch = new TouchPanel(vc.displayCanvas, { width: vc.width, height: vc.height });
+touch.on('tap', () => {
+  ctx.fillStyle = '#63e7ff';
+  ctx.fillRect(20, 20, 40, 6);
+});
+
+function frame(now) {
+  ctx.fillStyle = '#08152f';
+  ctx.fillRect(0, 0, vc.width, vc.height); // 直接按 128×256 逻辑像素绘制
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 16px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('HELLO', vc.width / 2, 100);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+```
+
+行为说明：
+
+- 绘制坐标就是 LED 逻辑网格（默认为 128×256）；2D 画布不插入 DOM，`ctx.canvas === vc.canvas`，真实 canvas 是 `vc.displayCanvas`（也就是 `vc.led.canvas`）
+- 只对你调用绘制方法（`fillRect` / `fillText` / `drawImage` / `fill` / `stroke` 等）的帧做 `getImageData` 采样，并将像素与上一帧比较；没有变化时不会重复 `submitFrame`，不会无故重播扫描线
+- 内部默认启动 `requestAnimationFrame` 循环：推进物理模拟 → 需要时提交新帧 → 调度扫描线 / 热场 / 相机 ISP 渲染；默认按视口自动 `layout()` 并跟随窗口 resize，无需自己调用 `renderPipeline()`
+- `flush(now)` 立即采样并提交当前内容（不推进时间）；`step(now)` 手动推进一帧；`start()` / `stop()` 控制内部循环；`autoStart: false`、`autoLayout: false` 可关闭自动行为
+- `setResolution(width, height)` 切换 LED 逻辑分辨率，虚拟画布随之重建并清空；切换后重新绘制即可
+- 如果绕过返回的上下文直接改内部 canvas 像素（例如 `vc.canvas.getContext('2d')` 原生调用），调用 `vc.invalidate()` 标记下一帧重新采样
+- 完整引擎能力仍通过 `vc.led` 使用，例如 `vc.led.setHardware({ daylight: 1 })`、`vc.led.setExposure(...)`、`vc.led.getState()`；`dispose()` 会停止循环、移除 resize 监听并释放 WebGL 资源（不会移除真实 canvas 元素）
+- 演示页访问 `?virtual=1` 可查看 VirtualCanvas 2D 绘制示例（`?virtual=1&res=128x256&daylight=1` 等参数同样生效）
+
 ## 硬件参数
 
 所有参数都可通过 `led.setHardware({...})`、页面右侧面板（长按画面或按 `H`）或 URL 查询参数控制。默认值定义在 [`src/hardware.js`](./src/hardware.js)；**缺陷数量默认全部为 0**。
@@ -335,6 +389,7 @@ URL 查询参数使用兼容原型的短别名，例如：
 - 长按画面 / `H`：打开/关闭硬件参数面板；`Esc` 关闭（画面长按由 `TouchPanel` 的 `longPress` 驱动）
 - 面板顶部“逻辑分辨率”：切换 `64×128` / `128×128` / `128×256` / `256×256` / `256×512`，同时更新 URL `?res=`
 - `window.__led`：调试接口，保留原型的 `getState()` / `setHardware()` / `setPos()` / `setView()` / `setExposure()` / `setCamera()` / `clearBurnIn()` / `openPanel()` 等方法，并新增 `getResolution()` / `setResolution('256x256')`
+- URL 加 `?virtual=1`：切到 `VirtualCanvas` 2D 绘制示例（点击画面播放/暂停；`window.__virtualCanvas` 为虚拟画布实例，`window.__setVirtualHardware(patch)` 可调硬件参数）
 
 ## 盖板玻璃层
 
@@ -377,7 +432,7 @@ URL 查询参数使用兼容原型的短别名，例如：
 
 ## 工程化与回归保护
 
-- `npm test`：58 个单元测试（8 个测试文件），覆盖硬件默认值/钳制/URL 参数（含 `res` 与玻璃分项）、多分辨率常量/校验/预设、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制与缩放、演示场景多分辨率适配、着色器关键回归点与分辨率 uniform、独立 GLASS Pass 契约与玻璃参数、TouchPanel 坐标映射/多指/手势/合成输入/分辨率同步
+- `npm test`：66 个单元测试（9 个测试文件），覆盖硬件默认值/钳制/URL 参数（含 `res` 与玻璃分项）、多分辨率常量/校验/预设、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制与缩放、演示场景多分辨率适配、着色器关键回归点与分辨率 uniform、独立 GLASS Pass 契约与玻璃参数、TouchPanel 坐标映射/多指/手势/合成输入/分辨率同步、VirtualCanvas 脏帧采样/提交/布局/分辨率切换/生命周期
 - `tests/glass.test.js`：验证盖板玻璃默认值/范围/URL 别名/钳制，以及 `PRESENT` 只输出线性 HDR、`GLASS` 包含全部物理阶段和 `glass=0` 直通、`CAM` 不再写死旧斜向反光
 - `tests/resolution.test.js`：验证 32 倍数校验、模组数上限、预设表与 `parseResolution()` 格式
 - `tests/demoScenes.test.js`：验证五种预设及任意合法分辨率下三个演示场景均可绘制并填满缓冲
