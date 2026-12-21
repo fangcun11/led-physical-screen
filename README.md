@@ -195,7 +195,7 @@ led.setResolution(128, 128);
 led.getResolution(); // { width: 128, height: 128, modsX: 4, modsY: 4, mods: 16 }
 ```
 
-- 演示页参数面板顶部有“逻辑分辨率”下拉框，会同步更新 URL 的 `?res=`，方便刷新/分享
+- 演示页参数面板顶部有“逻辑分辨率”预设按钮组，会同步更新 URL 的 `?res=`，方便刷新/分享
 - URL 示例：`?res=256x256`、`?res=256x512&view=2`；非法 `res` 会被忽略并回退到默认 128×256
 - 默认 128×256 的三个演示场景保持原有画面；更大的 1:2 分辨率（256×512）使用整数倍放大，方形/小屏使用响应式排版，64×128 使用原生小屏布局
 - `getState()` 会返回 `resolution: [width, height]` 与 `modules: [modsX, modsY]`；`modHeat` / `modSag` / `modAge` 长度等于当前模组数

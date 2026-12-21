@@ -15,7 +15,12 @@ canvas{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display
 .hw-tabs button{flex:1;appearance:none;border:1px solid rgba(120,155,255,.2);background:transparent;color:#93a6ce;border-radius:8px;padding:5px 0;font:inherit;font-size:11px;cursor:pointer;touch-action:manipulation}
 .hw-tabs button.on{background:rgba(99,231,255,.14);border-color:rgba(99,231,255,.45);color:#e8f8ff}
 .hw-res{padding:0 0 8px;margin:0 0 8px;border-bottom:1px solid rgba(120,155,255,.14)}
-.hw-row select{width:100%;background:rgba(18,25,44,.95);color:#cfe0ff;border:1px solid rgba(120,155,255,.28);border-radius:7px;padding:4px 6px;font:inherit;font-size:11px;outline:none}
+.hw-res-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.hw-res-presets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin-top:6px}
+.hw-res-presets button{appearance:none;-webkit-appearance:none;border:1px solid rgba(120,155,255,.22);background:rgba(120,155,255,.06);color:#aebfe6;border-radius:7px;padding:6px 0;font:inherit;font-size:10px;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;transition:background .12s,border-color .12s,color .12s,transform .08s}
+.hw-res-presets button.on{background:rgba(99,231,255,.16);border-color:rgba(99,231,255,.52);color:#ecfbff;font-weight:600}
+.hw-res-presets button:active{transform:scale(.97)}
+.hw-row select{width:100%;background:rgba(18,25,44,.95);color:#cfe0ff;border:1px solid rgba(120,155,255,.28);border-radius:7px;padding:4px 6px;font:inherit;font-size:11px;outline:none;touch-action:manipulation}
 .hw-row input[type=checkbox]{appearance:none;-webkit-appearance:none;width:38px;height:22px;border-radius:999px;background:rgba(120,155,255,.2);position:relative;cursor:pointer;transition:background .15s;justify-self:start;margin:0}
 .hw-row input[type=checkbox]:checked{background:rgba(99,231,255,.6)}
 .hw-row input[type=checkbox]::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#e6f8ff;transition:transform .15s}

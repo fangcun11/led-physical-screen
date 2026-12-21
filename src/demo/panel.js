@@ -56,18 +56,19 @@ export const HW_FIELDS = [
 ];
 
 function fieldMarkup(f) {
+  const id = `hw-${f.k}`;
   if (f.kind === 'toggle') {
-    return `<label class="hw-row"><span class="hw-label">${f.label}</span>` +
-      `<input type="checkbox" data-k="${f.k}"><span class="hw-val" data-v="${f.k}"></span></label>`;
+    return `<div class="hw-row"><label class="hw-label" for="${id}">${f.label}</label>` +
+      `<input id="${id}" type="checkbox" data-k="${f.k}"><span class="hw-val" data-v="${f.k}"></span></div>`;
   }
   if (f.kind === 'select') {
-    return `<label class="hw-row"><span class="hw-label">${f.label}</span>` +
-      `<select data-k="${f.k}">${f.options.map((o, i) => `<option value="${i}">${o}</option>`).join('')}</select>` +
-      `<span class="hw-val" data-v="${f.k}" style="display:none"></span></label>`;
+    return `<div class="hw-row"><label class="hw-label" for="${id}">${f.label}</label>` +
+      `<select id="${id}" data-k="${f.k}">${f.options.map((o, i) => `<option value="${i}">${o}</option>`).join('')}</select>` +
+      `<span class="hw-val" data-v="${f.k}" style="display:none"></span></div>`;
   }
-  return `<label class="hw-row"><span class="hw-label">${f.label}</span>` +
-    `<input type="range" data-k="${f.k}" min="${f.min}" max="${f.max}" step="${f.step}">` +
-    `<span class="hw-val" data-v="${f.k}"></span></label>`;
+  return `<div class="hw-row"><label class="hw-label" for="${id}">${f.label}</label>` +
+    `<input id="${id}" type="range" data-k="${f.k}" min="${f.min}" max="${f.max}" step="${f.step}">` +
+    `<span class="hw-val" data-v="${f.k}"></span></div>`;
 }
 
 export function formatHardwareValue(f, v) {
@@ -93,7 +94,7 @@ export function initHardwarePanel(led, options = {}) {
   const hwPanel = document.getElementById('hwPanel');
   const hwBody = document.getElementById('hwBody');
   const hwTabs = document.getElementById('hwTabs');
-  const hwRes = document.getElementById('hwRes');
+  const hwResPresets = document.getElementById('hwResPresets');
   const hwResInfo = document.getElementById('hwResInfo');
   if (!hwPanel || !hwBody || !hwTabs) throw new Error('Hardware panel markup is missing');
 
@@ -101,32 +102,38 @@ export function initHardwarePanel(led, options = {}) {
   let renderedTab = '';
   let panelOpen = false;
 
-  function syncResolution() {
-    if (!hwRes) return;
-    const res = led.getResolution();
-    const key = res.width + 'x' + res.height;
-    const has = Array.from(hwRes.options).some((o) => o.value === key);
-    if (!has) {
-      const opt = document.createElement('option');
-      opt.value = key;
-      opt.textContent = res.width + '×' + res.height;
-      hwRes.appendChild(opt);
+  function selectResolution(width, height) {
+    if (typeof options.onResolutionChange === 'function') {
+      options.onResolutionChange(width, height);
+    } else {
+      led.setResolution(width, height);
     }
-    if (document.activeElement !== hwRes) hwRes.value = key;
-    if (hwResInfo) hwResInfo.textContent = res.modsX + '×' + res.modsY + ' · ' + res.mods;
   }
 
-  if (hwRes) {
-    hwRes.innerHTML = RESOLUTION_PRESETS
-      .map((p) => `<option value="${p.key}">${p.label}</option>`)
+  function syncResolution() {
+    const res = led.getResolution();
+    const key = res.width + 'x' + res.height;
+    if (hwResPresets) {
+      hwResPresets.querySelectorAll('button[data-res]').forEach((btn) => {
+        const on = btn.dataset.res === key;
+        btn.classList.toggle('on', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+    if (hwResInfo) hwResInfo.textContent = res.width + '×' + res.height + ' · ' + res.mods + ' 模组';
+  }
+
+  if (hwResPresets) {
+    hwResPresets.innerHTML = RESOLUTION_PRESETS
+      .map((p) => `<button type="button" data-res="${p.key}" aria-pressed="false">${p.width}×${p.height}</button>`)
       .join('');
-    hwRes.addEventListener('change', () => {
-      const [w, h] = hwRes.value.split('x').map(Number);
-      if (typeof options.onResolutionChange === 'function') {
-        options.onResolutionChange(w, h);
-      } else {
-        led.setResolution(w, h);
-      }
+    hwResPresets.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('button[data-res]') : null;
+      if (!btn) return;
+      const [width, height] = btn.dataset.res.split('x').map(Number);
+      const cur = led.getResolution();
+      if (cur.width === width && cur.height === height) return;
+      selectResolution(width, height);
       syncResolution();
     });
   }
