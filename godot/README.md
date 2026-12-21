@@ -30,7 +30,7 @@ LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1400x900x24" \
   --script res://tools/capture_demo.gd -- --out=/tmp/godot_demo.png
 ```
 
-`capture_demo.gd` 支持参数：`--out=...`、`--frames=45`、`--res=256x256`、`--daylight=0.85`、`--glass=0`、`--dead=12`、`--camera=1`、`--burn=1`、`--hot-age=1`、`--pwm-mode=1`、`--scan-hz=0`、`--thermal=1`。
+`capture_demo.gd` 支持参数：`--out=...`、`--frames=45`、`--res=256x256`、`--daylight=0.85`、`--glass=0`、`--dead=12`、`--camera=1`、`--burn=1`、`--hot-age=1`、`--pwm-mode=1`、`--scan-hz=0`、`--thermal=1`、`--env=0|1`。Demo 默认开启全景贴图（`--env=0` 回退解析式环境）；`--daylight>0.2` 且未显式传 `--env` 时会像长按快捷键一样自动关闭全景贴图，单独预览解析窗光。
 
 Demo 场景（`demo/main.tscn`）右侧是中文控制面板，左侧是 `LedVirtualCanvas`：
 
@@ -38,11 +38,12 @@ Demo 场景（`demo/main.tscn`）右侧是中文控制面板，左侧是 `LedVir
 - **驱动**（15 项）：PWM 灰度位深、PWM 调光频率、行扫描刷新率、驱动 IC 误差、系统亮度、调光方式、灰阶驱动方式、动态热 / 压降、热时间常数、供电 IR 压降、DC-DC 电源纹波、行驱动传播延迟、灯珠响应拖尾、行列串扰余辉、低电流漂移
 - **缺陷**（10 项）：坏点子像素、弱灯子像素、常亮子像素、闪烁子像素、坏点簇、失效整行、失效整列、失效模组、烧屏残影速率、热点加速老化
 - **光学 / 拍屏**（18 项）：逐颗 / 模组公差、模组拼缝、模组装配误差、压痕 / Mura 亮度场、HDR Bloom、视角衰减、盖板玻璃层强度、玻璃厚度 / 重影偏移、AG 表面粗糙度、玻璃环境反射、玻璃灰尘 / 划痕 / 指纹、自然光强度 / 色温 / 方向、老化时长、拍屏模式、拍屏效果强度、相机 ISP 强度
+- 「盖板玻璃反射环境」开关（默认开启「全景贴图」）：开启加载 `demo/assets/studio_env.png` 的 Equirectangular 全景反射（左侧天光窗、右侧柔光箱、冷色灯带）；关闭后回退解析式暗室环境，方便 A/B 对比
 - 底部提供「重置全部参数」「清除烧屏」按钮，并与 Web 版共用完全一致的 43 项字段、范围、步长和默认值
-- 轻点屏幕：暂停 / 恢复动画；长按屏幕：切换自然光（0 ↔ 0.85）
+- 轻点屏幕：暂停 / 恢复动画；长按屏幕：切换自然光（0 ↔ 0.85），开启解析窗光时自动关闭全景贴图避免两层窗光叠加，关闭自然光后恢复全景贴图
 - 中文界面使用 `demo/assets/ui_font.ttf`（Noto Sans CJK SC 子集，约 126 KB），保证 Web 导出无系统字体时也能正常显示中文
 
-盖板玻璃层 v2 使用方向空间解析环境（反射向量 → 房间方位角/俯仰角）：暗室反射可辨识的 HDR 柔光箱 + 冷色辅灯带，自然光反射带真实透视的 2×2 窗格并随圆角曲面弯折；倒角折射/色散与定向倒角高光收窄。暗室 / 自然光 / 拍屏改前改后对比见 [glass-v2-before-after.png](../docs/glass-v2-before-after.png)（初版对比见 [glass-before-after.png](../docs/glass-before-after.png)）：
+盖板玻璃层先由 v2 的方向空间解析环境（反射向量 → 房间方位角/俯仰角：暗室 HDR 柔光箱 + 冷色辅灯带，自然光带透视 2×2 窗格并随圆角曲面弯折）升级到 **v2.1 Equirectangular 全景环境贴图**：沿同一反射向量 `R = reflect(-V, N)` 采样 2:1 全景图，`glassRough` 映射为 `textureLod` 的 mip 层（`rough × 2.4`，0 清晰 / 1 柔化 / 2 更雾），`glassReflect` 控制强度，倒角折射/色散、双面重影、AG 调制与拍屏联动全部保留；没有设置贴图时自动回退到解析式环境，与 Web 端共用同一套 `envUv` / `envMapRadiance` 数学。解析式 / 全景贴图 / 全景+拍屏对比见 [env-map-comparison.png](../docs/env-map-comparison.png)（v2 对比见 [glass-v2-before-after.png](../docs/glass-v2-before-after.png)）：
 
 ![Godot daylight preview](../docs/godot-daylight.png)
 
@@ -86,8 +87,13 @@ func _ready() -> void:
         c.draw_string(ThemeDB.fallback_font, Vector2(20, 200), "HELLO LED", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color.WHITE)
 
     canvas.set_resolution(128, 256)                 # 支持 32 的倍数、≤128 个 32×32 模组
-    canvas.set_hardware({"daylight": 0.85, "glass": 1.0, "pwmMode": 1, "hotAge": 1.0})
+    canvas.set_hardware({"daylight": 0.0, "glass": 1.0, "pwmMode": 1, "hotAge": 1.0})
     canvas.set_exposure(0.45)
+
+    # 可选：Equirectangular 全景环境贴图反射（不设置时回退解析式暗室/窗格环境）
+    canvas.set_environment_map(load("res://demo/assets/studio_env.png"), 0.0, 1.0)
+    canvas.set_environment_map_transform(90.0, 1.1)  # 只改旋转（度）/亮度，不重新生成 mipmap
+    canvas.set_quality("high")                       # 性能档位："low" | "medium" | "high"
 
     canvas.tap.connect(func(pos: Vector2) -> void: print("tap at logical ", pos))
     canvas.long_press.connect(func(pos: Vector2) -> void: print("long press ", pos))
@@ -133,8 +139,9 @@ PanelViewport (输出尺寸, RGBA16F)  ← PRESENT
    ▼
 GlassViewport (输出尺寸)  ← GLASS
    │  圆角盖板曲面法线 Fresnel + 倒角折射/色散/高光、Beer-Lambert 吸收、
-   │  方向空间环境反射：暗室 HDR 柔光箱/辅灯带 + 透视 2×2 窗格自然光、双面重影、
-   │  灰尘/划痕/指纹、AG 雾度（B3/B4 → LED2SRGB）、曝光与 tone map
+   │  方向空间环境反射：可选 Equirectangular 全景贴图（roughness → mip LOD）或解析
+   │  暗室 HDR 柔光箱/辅灯带 + 透视 2×2 窗格自然光、双面重影、灰尘/划痕/指纹、
+   │  AG 雾度（B3/B4 → LED2SRGB）、曝光与 tone map；low 档跳过双面重影两点采样
    ▼
 Display（TextureRect；camera 开启时挂 CAM ShaderMaterial）
       CAM：手持微抖/果冻、桶形畸变+色差、对焦呼吸/柔化/锐化、
@@ -157,7 +164,7 @@ Display（TextureRect；camera 开启时挂 CAM ShaderMaterial）
 | 光学/结构 | `tolerance=1`、`seam=1`、`bloom=1`、`viewAngle=1`、`ghosting=1`、`mura=1`、`assembly=1`、`lowDrive=1` | 已实现（逐灯/模组公差、拼缝、4 级 Bloom、视角、EMIT 邻格串扰、Mura、装配误差、低电流漂移） |
 | 驱动/灰度 | `driverIC=1`、`pwmBits=11`、`pwmMode=0`（PWM / BCM / 打散）、`dimMode=1`、`brightness=1`、`agingHours=0` | 已实现（驱动 IC 非理想性、PWM/BCM/打散、电流/PWM/混合调光、老化衰减） |
 | 动态/时序 | `thermal=1`、`heatTau=5.5`、`irDrop=1`、`ripple=1`、`responseMs=30`、`scanHz=24`、`driverDelay=1`、`burnIn=0`、`hotAge=0` | 已实现（模组热场 RC+扩散+散热、热点动态老化、IR 压降/纹波、灯珠响应拖尾、行扫描揭露+斜切、烧屏累积与显示） |
-| 盖板玻璃 | `glass=1`、`glassThickness=1`、`glassRough=1`、`glassReflect=1`、`glassDirt=0.4` | 已实现（方向空间环境反射、圆角曲面法线 Fresnel、倒角折射/色散、双面重影、各向异性 AG 雾面、灰尘/划痕/油污、朝光窄倒角高光） |
+| 盖板玻璃 | `glass=1`、`glassThickness=1`、`glassRough=1`、`glassReflect=1`、`glassDirt=0.4` | 已实现（方向空间环境反射 + 可选 Equirectangular 全景贴图 / 解析 fallback、圆角曲面法线 Fresnel、倒角折射/色散、双面重影、各向异性 AG 雾面、灰尘/划痕/油污、朝光窄倒角高光） |
 | 自然光 | `daylight=0`、`daylightTemp=5600`、`daylightAngle=135` | 已实现（方向空间透视 2×2 窗格/窗棂反射、天空渐变/云层/太阳高光、色温与方向、局部过曝与对比度保留、曲面边缘弯折） |
 | 拍屏 | `camera=0`、`cameraStrength=1`、`pwmFreq=360`、`isp=1` | 已实现（完整 CAM Pass + AE/AWB + 自调光占空比条带 + 电源纹波水波） |
 
@@ -173,6 +180,10 @@ Display（TextureRect；camera 开启时挂 CAM ShaderMaterial）
 | `canvas_background: Color` | 虚拟画布底色，默认 `#08152f` |
 | `set_hardware(patch)` / `get_hardware()` / `reset_hardware()` | 修改/读取硬件参数，键与 Web 版一致 |
 | `set_exposure(v)` / `get_exposure()` | 曝光，范围 `0.05 ~ 1.2`，默认 `0.45` |
+| `set_environment_map(texture, rotation_deg=0.0, gain=1.0)` | 设置 Equirectangular 玻璃反射环境；`texture = null` 回退解析式环境；无 mipmap 的贴图会自动生成 CPU mipmap 副本供 roughness 模糊 |
+| `set_environment_map_transform(rotation_deg=0.0, gain=1.0)` | 只更新旋转（度，绕竖轴）与亮度倍率（钳制 0~16），不重新生成 mipmap |
+| `clear_environment_map()` / `get_environment_map() -> Dictionary` | 清除并回退解析式环境 / 读取 `{enabled, rotation, gain, width, height, max_lod}` |
+| `set_quality(level)` / `get_quality() -> String` | 性能档位：`low`（输出长边上限 1024、1 次反射采样）、`medium`（1536、3 次）、`high`（2048、3 次，默认） |
 | `get_virtual_viewport() -> SubViewport` | 逻辑分辨率画布所在的 `SubViewport` |
 | `get_canvas_root() -> Node2D` | 可挂载自定义绘制节点的根节点 |
 | `get_led_screen()` | 内嵌的 `LedScreen` 节点 |
@@ -186,6 +197,8 @@ Display（TextureRect；camera 开启时挂 CAM ShaderMaterial）
 | --- | --- |
 | `resolution: Vector2i` / `set_resolution(w, h) -> bool` | LED 点阵逻辑分辨率，默认 `128×256` |
 | `exposure: float` / `set_exposure(v)` | 曝光系数，默认 `0.45` |
+| `set_environment_map(texture, rotation_deg=0.0, gain=1.0)` / `set_environment_map_transform(...)` / `clear_environment_map()` / `get_environment_map()` | 同 `LedVirtualCanvas`，控制盖板玻璃全景反射与解析 fallback |
+| `set_quality(level)` / `get_quality()` | 同 `LedVirtualCanvas`，控制输出分辨率上限与玻璃反射采样次数 |
 | `set_surface_texture(texture: Texture2D)` / `get_surface_texture()` | 设置输入画面；`null` 视为黑色输入 |
 | `set_hardware(patch)` / `get_hardware()` / `reset_hardware()` | 硬件参数接口，同 Web 版；切换分辨率时按分辨率上限钳制 |
 | `dim_duty() -> float` | 按 `dimMode` 计算当前调光占空比（0=满占空比，1=线性，2=gamma 0.65） |
@@ -217,7 +230,7 @@ LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 900x700x24" \
   --script res://tests/render_test.gd
 ```
 
-- `tests/smoke_test.gd`：硬件默认值/钳制/未知键、分辨率校验与预设、虚拟画布/手势映射、曝光钳制、新管线纹理与 4 级 Bloom uniform 绑定、dimMode 三种占空比、CAM 开关、热场/压降/烧屏推进、状态快照字段。
+- `tests/smoke_test.gd`：硬件默认值/钳制/未知键、分辨率校验与预设、虚拟画布/手势映射、曝光钳制、新管线纹理与 4 级 Bloom uniform 绑定、`low/medium/high` 性能档位与 `u_quality` 绑定、全景环境贴图 API / 自动 mipmap / 旋转增益钳制 / 清空回退解析环境、dimMode 三种占空比、CAM 开关、热场/压降/烧屏推进、状态快照字段。
 - `tests/render_test.gd`：真实 OpenGL 渲染下验证 SceneStats 回读得到场景负载、热场升温、EMIT 执行、烧屏浮点累积、RGBAF 模组状态上传、行扫描启动、相机 AE 自适应。
 - `capture_demo.gd`：离线生成默认/自然光/拍屏/分辨率/缺陷等场景截图，用于目视回归。
 
@@ -246,8 +259,10 @@ godot/
 │       └── led_camera.gdshader   # CAM：拍屏与相机 ISP
 ├── demo/
 │   ├── main.tscn                 # 演示场景
-│   ├── main.gd                   # 中文 43 项硬件配置面板与演示画面
-│   └── assets/ui_font.ttf        # Noto Sans CJK SC 子集字体（Web 中文显示）
+│   ├── main.gd                   # 中文 43 项硬件配置面板与演示画面（含全景贴图反射开关）
+│   └── assets/
+│       ├── ui_font.ttf           # Noto Sans CJK SC 子集字体（Web 中文显示）
+│       └── studio_env.png        # 演示用 2048×1024 Equirectangular 全景环境贴图
 ├── web/
 │   ├── shell.html                # Web 自定义 HTML 壳（WebGL2 检测 + 中文降级页）
 │   └── preview.png               # 降级页效果预览图（导出后复制到 build/web）

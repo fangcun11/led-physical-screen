@@ -81,6 +81,24 @@ export interface ParsedHardwareQuery {
 }
 export function parseHardwareQuery(search: string): ParsedHardwareQuery;
 
+export type QualityLevel = 'low' | 'medium' | 'high';
+export const QUALITY_LEVELS: readonly QualityLevel[];
+export type EnvironmentMapSource = string | HTMLImageElement | HTMLCanvasElement | ImageBitmap | ImageData;
+export interface EnvironmentMapOptions {
+  /** Horizontal rotation of the panorama in degrees (default 0). */
+  rotation?: number;
+  /** Reflection brightness multiplier (default 1, clamped to 0..16). */
+  gain?: number;
+}
+export interface EnvironmentMapInfo {
+  readonly enabled: boolean;
+  readonly rotation: number;
+  readonly gain: number;
+  readonly width: number;
+  readonly height: number;
+  readonly maxLod: number;
+}
+
 export interface LedScreenOptions {
   width?: number;
   height?: number;
@@ -88,6 +106,12 @@ export interface LedScreenOptions {
   exposure?: number;
   hardware?: HardwarePatch;
   onHardwareChange?: (hardware: HardwareParams) => void;
+  /** Performance tier (default 'high'). low caps DPR at 1.5 and uses 1 reflection tap; medium caps DPR at 2.5. */
+  quality?: QualityLevel;
+  /** Optional equirectangular reflection map (URL or image source), loaded on construction. */
+  environmentMap?: EnvironmentMapSource | null;
+  environmentRotation?: number;
+  environmentGain?: number;
 }
 
 export interface LedState {
@@ -134,6 +158,12 @@ export class LedScreen {
   getResolution(): ResolutionInfo;
   setResolution(width: number, height: number): ResolutionInfo;
   setExposure(value: number): number;
+  setQuality(level: QualityLevel): QualityLevel;
+  getQuality(): QualityLevel;
+  setEnvironmentMap(source: EnvironmentMapSource | null, options?: EnvironmentMapOptions): Promise<EnvironmentMapInfo>;
+  setEnvironmentMapTransform(options?: EnvironmentMapOptions): EnvironmentMapInfo;
+  clearEnvironmentMap(): Promise<EnvironmentMapInfo>;
+  getEnvironmentMap(): EnvironmentMapInfo;
   dimDuty(): number;
   renderPipeline(): void;
   bindTex(unit: number, tex: WebGLTexture): void;
@@ -185,6 +215,12 @@ export class VirtualCanvas {
   stop(): void;
   layout(viewportW?: number, viewportH?: number, dpr?: number): this;
   setResolution(width: number, height: number): ResolutionInfo;
+  setQuality(level: QualityLevel): QualityLevel;
+  getQuality(): QualityLevel;
+  setEnvironmentMap(source: EnvironmentMapSource | null, options?: EnvironmentMapOptions): Promise<EnvironmentMapInfo>;
+  setEnvironmentMapTransform(options?: EnvironmentMapOptions): EnvironmentMapInfo;
+  clearEnvironmentMap(): Promise<EnvironmentMapInfo>;
+  getEnvironmentMap(): EnvironmentMapInfo;
   step(now?: number): boolean;
   flush(now?: number): boolean;
   dispose(): void;

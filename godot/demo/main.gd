@@ -4,6 +4,7 @@ extends Control
 
 const VirtualCanvasScript = preload("res://addons/led_physical_screen/led_virtual_canvas.gd")
 const Hardware = preload("res://addons/led_physical_screen/led_hardware.gd")
+const ENV_MAP_PATH := "res://demo/assets/studio_env.png"
 const UI_FONT_PATH := "res://demo/assets/ui_font.ttf"
 
 const PRESET_LABELS := ["64×128", "128×128", "128×256（默认）", "256×256", "256×512"]
@@ -68,6 +69,9 @@ var _playing := true
 var _elapsed := 0.0
 var _resolution_label: Label
 var _res_picker: OptionButton
+var _env_toggle: CheckButton
+var _env_map_texture: Texture2D
+var _env_enabled := true
 var _fields_holder: MarginContainer
 var _fields_box: VBoxContainer
 var _fields_scroll: ScrollContainer
@@ -87,6 +91,14 @@ func _ready() -> void:
 	_screen.set_resolution(128, 256)
 	_screen.set_exposure(0.45)
 	_screen.set_hardware({"daylight": 0.0, "glass": 1.0})
+	if ResourceLoader.exists(ENV_MAP_PATH):
+		_env_map_texture = load(ENV_MAP_PATH)
+	if _env_map_texture != null:
+		_screen.set_environment_map(_env_map_texture)
+	else:
+		_env_enabled = false
+		if _env_toggle != null:
+			_env_toggle.set_pressed_no_signal(false)
 	_screen.draw_callback = _draw_canvas
 	_screen.tap.connect(_on_tap)
 	_screen.long_press.connect(_on_long_press)
@@ -161,6 +173,23 @@ func _build_ui() -> void:
 	_resolution_label.add_theme_color_override("font_color", Color("#7288b3"))
 	panel.add_child(_resolution_label)
 
+	var env_row := HBoxContainer.new()
+	env_row.add_theme_constant_override("separation", 8)
+	panel.add_child(env_row)
+	var env_label := Label.new()
+	env_label.text = "盖板玻璃反射环境"
+	env_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	env_label.add_theme_font_size_override("font_size", 12)
+	env_label.add_theme_color_override("font_color", Color("#a9bde0"))
+	env_row.add_child(env_label)
+	_env_toggle = CheckButton.new()
+	_env_toggle.text = "全景贴图"
+	_env_toggle.button_pressed = true
+	_env_toggle.tooltip_text = "开启：equirectangular 全景贴图反射；关闭：解析式暗室环境"
+	_env_toggle.add_theme_font_size_override("font_size", 12)
+	_env_toggle.toggled.connect(_on_env_toggled)
+	env_row.add_child(_env_toggle)
+
 	# Tabs (mirroring the JS panel: 驱动 / 缺陷 / 光学 / 拍屏)
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 6)
@@ -211,7 +240,7 @@ func _build_ui() -> void:
 	actions.add_child(clear_btn)
 
 	_play_hint = Label.new()
-	_play_hint.text = "点击屏幕：暂停 / 继续 · 长按屏幕：切换自然光"
+	_play_hint.text = "点击屏幕：暂停 / 继续 · 长按屏幕：切换自然光（解析窗光；关闭后恢复全景贴图）"
 	_play_hint.add_theme_font_size_override("font_size", 11)
 	_play_hint.add_theme_color_override("font_color", Color("#63e7ff"))
 	_play_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -224,7 +253,7 @@ func _build_ui() -> void:
 	panel.add_child(_state_label)
 
 	var footer := Label.new()
-	footer.text = "与 WebGL2 版共用同一套 43 项硬件参数和默认值。"
+	footer.text = "与 WebGL2 版共用同一套 43 项硬件参数和默认值；盖板玻璃支持 equirectangular 全景贴图反射，未设置贴图时回退到解析式环境。"
 	footer.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	footer.add_theme_font_size_override("font_size", 11)
 	footer.add_theme_color_override("font_color", Color("#596d96"))
@@ -553,9 +582,37 @@ func _on_long_press(_pos: Vector2) -> void:
 	var hw: Dictionary = _screen.get_hardware()
 	var next_daylight: float = 0.0 if float(hw["daylight"]) > 0.2 else 0.85
 	_screen.set_hardware({"daylight": next_daylight})
+	# 演示：自然光窗光为解析式效果，开启时先关闭全景贴图避免两层窗光叠加；关闭自然光再恢复全景贴图。
+	if next_daylight > 0.2:
+		if _env_enabled:
+			set_env_enabled(false)
+	elif _env_map_texture != null and not _env_enabled:
+		set_env_enabled(true)
 	_refresh_active_fields()
 	_screen.queue_canvas_redraw()
 	_update_state_label()
+
+
+func _on_env_toggled(on: bool) -> void:
+	_env_enabled = on
+	if _screen == null:
+		return
+	if on:
+		if _env_map_texture == null and ResourceLoader.exists(ENV_MAP_PATH):
+			_env_map_texture = load(ENV_MAP_PATH)
+		if _env_map_texture != null:
+			_screen.set_environment_map(_env_map_texture)
+	else:
+		_screen.clear_environment_map()
+	_screen.queue_canvas_redraw()
+	_update_state_label()
+
+
+## Used by capture_demo.gd to switch between the equirectangular map and analytic fallback.
+func set_env_enabled(enabled: bool) -> void:
+	if _env_toggle != null:
+		_env_toggle.set_pressed_no_signal(enabled)
+	_on_env_toggled(enabled)
 
 
 func _on_resolution_selected(index: int) -> void:
@@ -580,7 +637,8 @@ func _update_state_label() -> void:
 		return
 	var res: Vector2i = _screen.resolution
 	var hw: Dictionary = _screen.get_hardware()
-	_state_label.text = "网格 %d×%d · 玻璃 %.1f · 自然光 %.2f · 拍屏 %s · %s" % [
+	_state_label.text = "网格 %d×%d · 玻璃 %.1f · 自然光 %.2f · 反射 %s · 拍屏 %s · %s" % [
 		res.x, res.y, float(hw["glass"]), float(hw["daylight"]),
+		"全景贴图" if _env_enabled else "解析环境",
 		"开" if float(hw["camera"]) > 0.5 else "关", "播放中" if _playing else "已暂停"
 	]

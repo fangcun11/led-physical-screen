@@ -2,14 +2,42 @@ import { VirtualCanvas } from '../VirtualCanvas.js';
 import { TouchPanel } from '../input/TouchPanel.js';
 import { parseHardwareQuery } from '../hardware.js';
 import { startVideoDemo } from './virtualVideo.js';
+import studioEnvUrl from './assets/studio_env.png';
 
 function createVirtualCanvas(canvas) {
   const query = parseHardwareQuery(location.search);
+  const params = new URLSearchParams(location.search);
   const options = {};
   if (query.resolution) options.resolution = { width: query.resolution.width, height: query.resolution.height };
   if (Object.keys(query.patch).length) options.hardware = query.patch;
   if (query.exposure !== null) options.exposure = query.exposure;
-  return new VirtualCanvas(canvas, options);
+  if (params.get('quality')) options.quality = params.get('quality');
+  const vc = new VirtualCanvas(canvas, options);
+
+  /* 盖板玻璃环境贴图：默认加载内置 studio 全景图；?env=0 回退解析环境，?env=<url> 使用自定义全景图。
+     可选 &envRot=<度>&envGain=<倍率> 调整全景朝向与亮度。
+     自然光 daylight 开启且未显式指定 env 时沿用解析窗光（避免与全景图里的窗户重复叠加）。 */
+  const envParam = params.get('env');
+  const daylightOn = Number(query.patch.daylight) > 0.2;
+  const wantEnv = envParam ? envParam !== '0' : !daylightOn;
+  if (wantEnv) {
+    const envUrl = envParam && envParam !== '1' ? envParam : studioEnvUrl;
+    const rotation = Number(params.get('envRot') || 0);
+    const gain = Number(params.get('envGain') || 1);
+    window.__envReady = false;
+    vc.setEnvironmentMap(envUrl, {
+      rotation: Number.isFinite(rotation) ? rotation : 0,
+      gain: Number.isFinite(gain) && gain > 0 ? gain : 1,
+    }).then((info) => {
+      window.__envReady = true;
+      window.__envInfo = info;
+      vc.invalidate();
+    }).catch((err) => {
+      window.__envError = String(err);
+      console.warn('Environment map unavailable, using analytic reflections:', err);
+    });
+  }
+  return vc;
 }
 
 /* 纯 2D 动画示例（?virtual=1） */

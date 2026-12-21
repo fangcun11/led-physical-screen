@@ -15,9 +15,26 @@ vi.mock('../src/LedScreen.js', () => {
       this.maybeRenderReturn = false;
       this.calls = {
         advance: [], submitFrame: [], maybeRender: [], layout: [], setResolution: [], dispose: 0,
+        envMap: [], envTransform: [], envClear: 0, quality: [],
       };
+      this.envInfo = { enabled: true, rotation: 0, gain: 1, width: 2048, height: 1024, maxLod: 11 };
       created.push(this);
     }
+    setEnvironmentMap(source, options) {
+      this.calls.envMap.push([source, options]);
+      return Promise.resolve(this.envInfo);
+    }
+    setEnvironmentMapTransform(options) {
+      this.calls.envTransform.push(options);
+      return this.envInfo;
+    }
+    clearEnvironmentMap() {
+      this.calls.envClear += 1;
+      return Promise.resolve({ ...this.envInfo, enabled: false });
+    }
+    getEnvironmentMap() { return this.envInfo; }
+    setQuality(level) { this.calls.quality.push(level); return level; }
+    getQuality() { return 'high'; }
     advance(dt) { this.calls.advance.push(dt); }
     submitFrame(rgba, now) {
       this.calls.submitFrame.push({ rgba: new Uint8ClampedArray(rgba), now });
@@ -355,6 +372,27 @@ describe('VirtualCanvas', () => {
     expect(() => vc.setResolution(32, 64)).toThrow(/disposed/);
     vc.dispose();
     expect(led.calls.dispose).toBe(1);
+  });
+
+  it('forwards the environment map API to LedScreen', async () => {
+    const { vc, led } = setup({ autoStart: false });
+    const opts = { rotation: 30, gain: 1.5 };
+    await expect(vc.setEnvironmentMap('studio.png', opts)).resolves.toEqual(led.envInfo);
+    expect(led.calls.envMap).toEqual([['studio.png', opts]]);
+    expect(vc.setEnvironmentMapTransform({ rotation: 90 })).toEqual(led.envInfo);
+    expect(led.calls.envTransform).toEqual([{ rotation: 90 }]);
+    expect(vc.getEnvironmentMap()).toBe(led.envInfo);
+    await expect(vc.clearEnvironmentMap()).resolves.toMatchObject({ enabled: false });
+    expect(led.calls.envClear).toBe(1);
+    vc.dispose();
+  });
+
+  it('forwards quality tier selection to LedScreen', () => {
+    const { vc, led } = setup({ autoStart: false });
+    expect(vc.setQuality('low')).toBe('low');
+    expect(vc.getQuality()).toBe('high');
+    expect(led.calls.quality).toEqual(['low']);
+    vc.dispose();
   });
 
   it('auto starts and stops its internal requestAnimationFrame loop', () => {

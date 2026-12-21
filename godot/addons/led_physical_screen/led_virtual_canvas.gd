@@ -207,6 +207,38 @@ func set_exposure(value: float) -> void:
 	_screen.set_exposure(value)
 
 
+func set_quality(level: String) -> void:
+	if _screen is LedScreen:
+		(_screen as LedScreen).set_quality(level)
+
+
+func get_quality() -> String:
+	if _screen is LedScreen:
+		return (_screen as LedScreen).get_quality()
+	return "high"
+
+
+func set_environment_map(texture: Texture2D, rotation_deg: float = 0.0, gain: float = 1.0) -> void:
+	if _screen is LedScreen:
+		(_screen as LedScreen).set_environment_map(texture, rotation_deg, gain)
+
+
+func set_environment_map_transform(rotation_deg: float = 0.0, gain: float = 1.0) -> void:
+	if _screen is LedScreen:
+		(_screen as LedScreen).set_environment_map_transform(rotation_deg, gain)
+
+
+func clear_environment_map() -> void:
+	if _screen is LedScreen:
+		(_screen as LedScreen).clear_environment_map()
+
+
+func get_environment_map() -> Dictionary:
+	if _screen is LedScreen:
+		return (_screen as LedScreen).get_environment_map()
+	return {}
+
+
 func get_exposure() -> float:
 	return _screen.get_exposure()
 

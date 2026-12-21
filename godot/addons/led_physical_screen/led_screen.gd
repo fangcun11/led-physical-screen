@@ -25,12 +25,15 @@ const MIN_EXPOSURE := 0.05
 const MAX_EXPOSURE := 1.2
 const BLOOM_LEVELS := 4
 const MAX_PANEL_SIZE := 2048
+const QUALITY_CAPS := {"low": 1024, "medium": 1536, "high": 2048}
+const QUALITY_INDEX := {"low": 0.0, "medium": 1.0, "high": 2.0}
 const AMBIENT := 0.55
 const BURN_AMT := 0.62
 
 var _resolution: Vector2i = Hardware.DEFAULT_RESOLUTION
 var _hardware: Dictionary = Hardware.defaults()
 var _exposure: float = 0.45
+var _quality: String = "high"
 var _surface_texture: Texture2D = null
 
 var _white_texture: ImageTexture
@@ -94,6 +97,17 @@ var _panel_material: ShaderMaterial
 var _glass_viewport: SubViewport
 var _glass_rect: TextureRect
 var _glass_material: ShaderMaterial
+
+# cover-glass equirectangular environment map (optional; analytic room is the fallback)
+var _env_map: Texture2D = null
+var _env_map_owned: Texture2D = null
+var _env_enabled := false
+var _env_rotation_deg := 0.0
+var _env_rot := 0.0
+var _env_gain := 1.0
+var _env_max_lod := 8.0
+var _env_width := 0
+var _env_height := 0
 
 # module state
 var _mods_x := 4
@@ -315,6 +329,114 @@ func _link_static_textures() -> void:
 	_glass_material.set_shader_parameter("u_b3", _bloom_v_views[2].get_texture())
 	_glass_material.set_shader_parameter("u_b4", _bloom_v_views[3].get_texture())
 	_camera_material.set_shader_parameter("u_view", _glass_viewport.get_texture())
+	_push_env_params()
+	_push_quality_params()
+
+
+## Set an equirectangular cover-glass reflection environment.
+## Pass null to clear and fall back to the built-in analytic room / daylight environment.
+## rotation_deg rotates the panorama around the vertical axis; gain scales radiance (0..16).
+## Textures without mipmaps get a mipmapped CPU copy so roughness can blur reflections.
+func set_environment_map(texture: Texture2D, rotation_deg: float = 0.0, gain: float = 1.0) -> void:
+	_env_rotation_deg = fposmod(rotation_deg, 360.0)
+	_env_rot = deg_to_rad(_env_rotation_deg)
+	_env_gain = clampf(gain, 0.0, 16.0)
+	_env_map = null
+	_env_map_owned = null
+	_env_enabled = false
+	_env_width = 0
+	_env_height = 0
+	_env_max_lod = 8.0
+	if texture != null:
+		var out_tex: Texture2D = texture
+		var img: Image = texture.get_image()
+		if img != null and img.get_width() > 0 and img.get_height() > 0:
+			if not img.has_mipmaps():
+				var copy: Image = img.duplicate()
+				copy.generate_mipmaps()
+				_env_map_owned = ImageTexture.create_from_image(copy)
+				out_tex = _env_map_owned
+			_env_width = out_tex.get_width()
+			_env_height = out_tex.get_height()
+			_env_max_lod = maxf(1.0, log(float(maxi(_env_width, _env_height))) / log(2.0))
+		else:
+			_env_width = texture.get_width()
+			_env_height = texture.get_height()
+			_env_max_lod = maxf(1.0, log(float(maxi(_env_width, _env_height))) / log(2.0))
+		_env_map = out_tex
+		_env_enabled = true
+	_push_env_params()
+
+
+## Update rotation and/or gain without re-converting the current texture.
+func set_environment_map_transform(rotation_deg: float = 0.0, gain: float = 1.0) -> void:
+	_env_rotation_deg = fposmod(rotation_deg, 360.0)
+	_env_rot = deg_to_rad(_env_rotation_deg)
+	_env_gain = clampf(gain, 0.0, 16.0)
+	_push_env_params()
+
+
+## Remove the environment map and restore the analytic reflections.
+func clear_environment_map() -> void:
+	_env_map = null
+	_env_map_owned = null
+	_env_enabled = false
+	_env_width = 0
+	_env_height = 0
+	_env_max_lod = 8.0
+	_push_env_params()
+
+
+## Current environment map state, mirroring the Web getEnvironmentMap() shape.
+func get_environment_map() -> Dictionary:
+	return {
+		"enabled": _env_enabled,
+		"rotation": _env_rotation_deg,
+		"gain": _env_gain,
+		"width": _env_width,
+		"height": _env_height,
+		"max_lod": _env_max_lod,
+	}
+
+
+## Select performance tier: "low" | "medium" | "high" (default "high").
+## low: output pass cap 1024 px and 1 reflection tap/pixel; medium: cap 1536 and 3 taps; high: cap 2048 and 3 taps.
+func set_quality(level: String) -> void:
+	var lv := level.strip_edges().to_lower()
+	if not QUALITY_CAPS.has(lv):
+		return
+	if lv == _quality:
+		return
+	_quality = lv
+	_push_quality_params()
+	_update_panel_size()
+
+
+func get_quality() -> String:
+	return _quality
+
+
+func _push_quality_params() -> void:
+	if _glass_material == null:
+		return
+	_glass_material.set_shader_parameter("u_quality", float(QUALITY_INDEX.get(_quality, 2.0)))
+
+
+func _push_env_params() -> void:
+	if _glass_material == null:
+		return
+	if _env_enabled and _env_map != null:
+		_glass_material.set_shader_parameter("u_env_map", _env_map)
+		_glass_material.set_shader_parameter("u_env_enabled", 1.0)
+		_glass_material.set_shader_parameter("u_env_rot", _env_rot)
+		_glass_material.set_shader_parameter("u_env_gain", _env_gain)
+		_glass_material.set_shader_parameter("u_env_max_lod", _env_max_lod)
+	else:
+		_glass_material.set_shader_parameter("u_env_map", _white_texture)
+		_glass_material.set_shader_parameter("u_env_enabled", 0.0)
+		_glass_material.set_shader_parameter("u_env_rot", 0.0)
+		_glass_material.set_shader_parameter("u_env_gain", 1.0)
+		_glass_material.set_shader_parameter("u_env_max_lod", 8.0)
 
 
 func _bloom_size_for_level(level: int) -> Vector2i:
@@ -619,8 +741,11 @@ func _update_panel_size() -> void:
 	if _panel_viewport == null:
 		return
 	var target := Vector2i(max(1, int(round(size.x))), max(1, int(round(size.y))))
-	target.x = min(target.x, MAX_PANEL_SIZE)
-	target.y = min(target.y, MAX_PANEL_SIZE)
+	var cap: int = int(QUALITY_CAPS.get(_quality, MAX_PANEL_SIZE))
+	var max_dim: int = maxi(target.x, target.y)
+	if max_dim > cap:
+		var scale_k := float(cap) / float(max_dim)
+		target = Vector2i(max(1, int(round(target.x * scale_k))), max(1, int(round(target.y * scale_k))))
 	if target == _panel_size and _panel_viewport.size == target:
 		return
 	_panel_size = target

@@ -11,6 +11,21 @@ import {
   VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, GLASS_FRAG, CAM_FRAG,
 } from './shaders/index.js';
 
+/** Performance presets shared with the Godot port: low / medium / high. */
+export const QUALITY_LEVELS = Object.freeze(['low', 'medium', 'high']);
+const QUALITY_DPR_CAP = Object.freeze([1.5, 2.5, 3.5]);
+
+function qualityIndex(value) {
+  if (typeof value === 'string') {
+    const idx = QUALITY_LEVELS.indexOf(value.trim().toLowerCase());
+    return idx >= 0 ? idx : null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.max(0, Math.min(2, Math.round(value)));
+  }
+  return null;
+}
+
 function clamp8(v) {
   return v < 0 ? 0 : (v > 255 ? 255 : Math.round(v));
 }
@@ -55,6 +70,8 @@ export class LedScreen {
     this.exposure = Number.isFinite(initialExposure)
       ? Math.max(MIN_EXPOSURE, Math.min(MAX_EXPOSURE, initialExposure))
       : DEFAULT_EXPOSURE;
+    const initialQuality = qualityIndex(options.quality);
+    this._qualityIndex = initialQuality === null ? 2 : initialQuality;
 
     this.LIN_LUT = new Float32Array(256);
     for (let i = 0; i < 256; i++) this.LIN_LUT[i] = Math.pow(i / 255, 2.2);
@@ -82,6 +99,7 @@ export class LedScreen {
 
     this._resetDynamicState();
     this._createRenderResources();
+    this._initEnvironmentState();
 
     /* Initial burn texture (black, opaque alpha) and initial scene upload. */
     this.uploadBurn();
@@ -91,6 +109,15 @@ export class LedScreen {
       this.setHardware(options.hardware);
     } else if (this.onHardwareChange) {
       this.onHardwareChange(this.getHardware());
+    }
+
+    if (options.environmentMap) {
+      const pending = this.setEnvironmentMap(options.environmentMap, {
+        rotation: options.environmentRotation,
+        gain: options.environmentGain,
+      });
+      this.environmentMapReady = pending;
+      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
     }
   }
 
@@ -296,6 +323,9 @@ export class LedScreen {
       dirt: this._loc(glassP, 'uGlassDirt'), cam: this._loc(glassP, 'uCam'),
       daylight: this._loc(glassP, 'uDaylight'), daylightTemp: this._loc(glassP, 'uDaylightTemp'),
       daylightAngle: this._loc(glassP, 'uDaylightAngle'),
+      envMap: this._loc(glassP, 'uEnvMap'), envEnabled: this._loc(glassP, 'uEnvEnabled'),
+      envRot: this._loc(glassP, 'uEnvRot'), envGain: this._loc(glassP, 'uEnvGain'),
+      envMaxLod: this._loc(glassP, 'uEnvMaxLod'), quality: this._loc(glassP, 'uQuality'),
     };
     this.UC = {
       view: this._loc(camP, 'uView'), phys: this._loc(camP, 'uPhys'), time: this._loc(camP, 'uTime'),
@@ -417,6 +447,176 @@ export class LedScreen {
     this.exposure = Math.max(MIN_EXPOSURE, Math.min(MAX_EXPOSURE, n));
     if (this.canvas.width && this.canvas.height) this.renderPipeline();
     return this.exposure;
+  }
+
+  /* ================= quality tiers ================= */
+  /**
+   * Select a performance tier: 'low' | 'medium' | 'high' (default 'high').
+   * low: DPR cap 1.5 and 1 reflection tap/pixel (skips double-surface ghost env taps).
+   * medium: DPR cap 2.5 and full 3-tap reflection. high: DPR cap 3.5 and full 3-tap reflection.
+   */
+  setQuality(level) {
+    const idx = qualityIndex(level);
+    if (idx === null) return this.getQuality();
+    this._qualityIndex = idx;
+    if (this._lastLayout) this.layout(...this._lastLayout);
+    else if (this.canvas.width && this.canvas.height) this.renderPipeline();
+    return this.getQuality();
+  }
+
+  getQuality() {
+    return QUALITY_LEVELS[this._qualityIndex ?? 2];
+  }
+
+  /* ================= cover-glass environment map (equirectangular) ================= */
+  _initEnvironmentState() {
+    const gl = this.gl;
+    this._envLoadToken = 0;
+    this._envEnabled = false;
+    this._envRotationDeg = 0;
+    this._envRot = 0;
+    this._envGain = 1;
+    this._envWidth = 0;
+    this._envHeight = 0;
+    this._envMaxLod = 8;
+    this._envSource = null;
+    this._envPlaceholder = gl.createTexture();
+    this.bindTex(3, this._envPlaceholder);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+    this._envTex = this._envPlaceholder;
+  }
+
+  _applyEnvTransform(options = {}) {
+    if (options && options.rotation !== undefined) {
+      const rot = Number(options.rotation);
+      if (Number.isFinite(rot)) {
+        this._envRotationDeg = ((rot % 360) + 360) % 360;
+        this._envRot = (this._envRotationDeg * Math.PI) / 180;
+      }
+    }
+    if (options && options.gain !== undefined) {
+      const gain = Number(options.gain);
+      if (Number.isFinite(gain)) this._envGain = Math.max(0, Math.min(16, gain));
+    }
+  }
+
+  _uploadEnvMap(source) {
+    const gl = this.gl;
+    if (!gl) throw new Error('LedScreen has been disposed');
+    const w = source.naturalWidth || source.videoWidth || source.width || 0;
+    const h = source.naturalHeight || source.videoHeight || source.height || 0;
+    if (!w || !h) throw new Error('Environment map source has no pixels');
+    if (!this._envTex || this._envTex === this._envPlaceholder) this._envTex = gl.createTexture();
+    this.bindTex(3, this._envTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    try {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    } catch (err) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    }
+    gl.generateMipmap(gl.TEXTURE_2D);
+    this._envEnabled = true;
+    this._envSource = source;
+    this._envWidth = w;
+    this._envHeight = h;
+    this._envMaxLod = Math.max(1, Math.log2(Math.max(w, h)));
+    if (this.canvas.width && this.canvas.height) this.renderPipeline();
+    return this.getEnvironmentMap();
+  }
+
+  /**
+   * Set the equirectangular cover-glass reflection environment.
+   * `source` may be an image URL, an HTMLImageElement, HTMLCanvasElement, ImageBitmap or ImageData;
+   * pass null to clear and fall back to the built-in analytic room environment.
+   * options: { rotation: degrees around vertical axis, gain: brightness multiplier }.
+   * Always returns a Promise resolving to getEnvironmentMap().
+   */
+  setEnvironmentMap(source, options = {}) {
+    this._applyEnvTransform(options);
+    const token = ++this._envLoadToken;
+    if (!source) return this.clearEnvironmentMap();
+    const finish = (src) => {
+      if (token !== this._envLoadToken || !this.gl) return this.getEnvironmentMap();
+      return this._uploadEnvMap(src);
+    };
+    if (typeof source === 'string') {
+      return new Promise((resolve, reject) => {
+        if (typeof Image === 'undefined') {
+          reject(new Error('Environment map URL loading requires Image support'));
+          return;
+        }
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.decoding = 'async';
+        img.onload = () => {
+          try { resolve(finish(img)); } catch (err) { reject(err); }
+        };
+        img.onerror = () => reject(new Error('Failed to load environment map: ' + source));
+        img.src = source;
+      });
+    }
+    const isHtmlImage = typeof HTMLImageElement !== 'undefined' && source instanceof HTMLImageElement;
+    if (isHtmlImage && !source.complete) {
+      return new Promise((resolve, reject) => {
+        const onload = () => {
+          source.removeEventListener('error', onerror);
+          try { resolve(finish(source)); } catch (err) { reject(err); }
+        };
+        const onerror = () => {
+          source.removeEventListener('load', onload);
+          reject(new Error('Failed to load environment map image'));
+        };
+        source.addEventListener('load', onload, { once: true });
+        source.addEventListener('error', onerror, { once: true });
+      });
+    }
+    if (isHtmlImage && !source.naturalWidth) return Promise.reject(new Error('Failed to load environment map image'));
+    try {
+      return Promise.resolve(finish(source));
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+
+  /** Update rotation (degrees) and/or gain without re-uploading the current map. */
+  setEnvironmentMapTransform(options = {}) {
+    this._applyEnvTransform(options);
+    if (this.canvas.width && this.canvas.height) this.renderPipeline();
+    return this.getEnvironmentMap();
+  }
+
+  /** Remove the environment map and restore the analytic dark-room/daylight reflections. */
+  clearEnvironmentMap() {
+    this._envLoadToken++;
+    if (this.gl && this._envTex && this._envTex !== this._envPlaceholder) this.gl.deleteTexture(this._envTex);
+    this._envEnabled = false;
+    this._envSource = null;
+    this._envWidth = 0;
+    this._envHeight = 0;
+    this._envMaxLod = 8;
+    this._envTex = this._envPlaceholder;
+    if (this.canvas.width && this.canvas.height) this.renderPipeline();
+    return Promise.resolve(this.getEnvironmentMap());
+  }
+
+  getEnvironmentMap() {
+    return {
+      enabled: this._envEnabled,
+      rotation: this._envRotationDeg,
+      gain: this._envGain,
+      width: this._envWidth,
+      height: this._envHeight,
+      maxLod: this._envMaxLod,
+    };
   }
 
   dimDuty() {
@@ -576,9 +776,15 @@ export class LedScreen {
     this.bindTex(0, panelT.tex);
     this.bindTex(1, levels[2].a.tex);
     this.bindTex(2, levels[3].a.tex);
+    this.bindTex(3, this._envTex || this._envPlaceholder);
     gl.uniform1i(UG.panel, 0);
     gl.uniform1i(UG.b3, 1);
     gl.uniform1i(UG.b4, 2);
+    gl.uniform1i(UG.envMap, 3);
+    gl.uniform1f(UG.envEnabled, this._envEnabled ? 1.0 : 0.0);
+    gl.uniform1f(UG.envRot, this._envRot);
+    gl.uniform1f(UG.envGain, this._envGain);
+    gl.uniform1f(UG.envMaxLod, this._envMaxLod);
     gl.uniform2f(UG.phys, canvas.width, canvas.height);
     gl.uniform2f(UG.grid, this.width, this.height);
     gl.uniform1f(UG.hdr, this.HDR_SCALE);
@@ -1035,7 +1241,7 @@ export class LedScreen {
     const cssH = Math.max(this.height, Math.round(cssW / aspect));
     canvas.style.width = cssW + 'px';
     canvas.style.height = cssH + 'px';
-    const dprClamped = Math.min(dpr || 1, 3.5);
+    const dprClamped = Math.min(dpr || 1, QUALITY_DPR_CAP[this._qualityIndex ?? 2]);
     let bw = Math.max(MIN_BACKING_WIDTH, Math.round(cssW * dprClamped));
     let bh = Math.max(1, Math.round(bw / aspect));
     if (bw > MAX_BACKING_WIDTH) {
@@ -1079,7 +1285,11 @@ export class LedScreen {
   dispose() {
     const gl = this.gl;
     if (!gl) return;
+    this._envLoadToken++;
     this._deleteRenderResources();
+    if (this._envTex && this._envTex !== this._envPlaceholder) gl.deleteTexture(this._envTex);
+    if (this._envPlaceholder) gl.deleteTexture(this._envPlaceholder);
+    this._envTex = this._envPlaceholder = null;
     for (const program of Object.values(this.programs)) gl.deleteProgram(program);
     gl.deleteVertexArray(this.vao);
     this.gl = null;

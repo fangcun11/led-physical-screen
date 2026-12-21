@@ -1,9 +1,10 @@
 shader_type canvas_item;
 render_mode unshaded;
 
-/* GLASS pass v2: direction-space environment reflections on a curved cover glass.
-   - Reflection vector R = reflect(-V, N) sampled as an analytic room environment
-     (azimuth/elevation), so window/softbox reflections shift, taper and bend near edges.
+/* GLASS pass v2.1: direction-space environment reflections on a curved cover glass.
+   - Reflection vector R = reflect(-V, N) sampled from an optional equirectangular environment
+     map (u_env_map, roughness -> mip LOD); when no map is configured it falls back to the
+     built-in analytic room (window/softbox) in azimuth/elevation space.
    - Rounded rim Fresnel + bevel refractive bend with RGB dispersion and crisp directional edge line.
    - Roughness diffuses reflections with an anisotropic AG micro-surface; restrained veiling glare.
    - Double-surface ghost reflection, Beer-Lambert absorption, dust/scratches/smudge, tone map. */
@@ -11,6 +12,11 @@ render_mode unshaded;
 uniform sampler2D u_panel : filter_linear, repeat_disable;
 uniform sampler2D u_b3 : filter_linear, repeat_disable;
 uniform sampler2D u_b4 : filter_linear, repeat_disable;
+uniform sampler2D u_env_map : filter_linear_mipmap, repeat_enable;
+uniform float u_env_enabled = 0.0;
+uniform float u_env_rot = 0.0;
+uniform float u_env_gain = 1.0;
+uniform float u_env_max_lod = 8.0;
 uniform vec2 u_phys = vec2(336.0, 672.0);
 uniform vec2 u_grid = vec2(128.0, 256.0);
 uniform float u_hdr_scale = 4.0;
@@ -24,6 +30,7 @@ uniform float u_daylight = 0.0;
 uniform float u_daylight_temp = 5600.0;
 uniform float u_daylight_angle = 135.0;
 uniform float u_cam = 0.0;
+uniform float u_quality = 2.0;
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
@@ -187,11 +194,30 @@ vec3 day_env_dir(vec2 ang, float rough, vec3 tint, vec2 dir, float micro) {
 	return max(col, vec3(0.0));
 }
 
+/* Equirectangular map lookup: image centre (u=0.5) faces +Z (the viewer), right is +X,
+   top row is zenith (+Y). u_env_rot rotates the panorama around the vertical axis (radians).
+   LDR sRGB images are linearised then multiplied by the same HDR gain as the analytic lights. */
+vec2 env_uv(vec3 r, float rot) {
+	float az = atan(r.x, r.z) - rot;
+	float el = asin(clamp(r.y, -1.0, 1.0));
+	return vec2(az / 6.28318531 + 0.5, 0.5 - el / 3.14159265);
+}
+
+vec3 env_map_radiance(vec3 refl, float rough) {
+	float lod = clamp(rough * 2.4, 0.0, u_env_max_lod);
+	vec3 c = textureLod(u_env_map, env_uv(refl, u_env_rot), lod).rgb;
+	return pow(max(c, vec3(0.0)), vec3(2.2)) * 30.0 * u_env_gain;
+}
+
 vec3 reflect_env(vec3 refl, float rough, float day_k, vec3 tint, vec2 day_dir, float micro) {
-	vec2 ang = env_coords(refl);
-	vec3 col = dark_env_dir(ang, rough, micro);
+	vec3 col;
+	if (u_env_enabled > 0.5) {
+		col = env_map_radiance(refl, rough);
+	} else {
+		col = dark_env_dir(env_coords(refl), rough, micro);
+	}
 	if (day_k > 0.0001) {
-		col += day_env_dir(ang, rough, tint, day_dir, micro) * day_k;
+		col += day_env_dir(env_coords(refl), rough, tint, day_dir, micro) * day_k;
 	}
 	return max(col, vec3(0.0));
 }
@@ -333,18 +359,21 @@ void fragment() {
 			vnoise(p * 115.0 + vec2(27.7, 14.3))
 		) - 0.5;
 
-		/* Direction-space environment reflection: front + softly blurred double-surface ghost. */
+		/* Direction-space environment reflection: front + softly blurred double-surface ghost.
+		   Low quality (u_quality < 0.5) skips the two back-surface taps: 3 -> 1 env samples/pixel. */
 		vec3 R_ag = R;
 		vec3 env_front = reflect_env(R_ag, rough, day_k, day_tint, day_dir, micro);
-
-		vec2 back_shift = tilt * (0.006 + 0.008 * thick) + ag_jit * (0.012 * (rough + 0.35));
-		vec3 rb1 = normalize(R + vec3(back_shift.x, back_shift.y, 0.0));
-		vec3 rb2 = normalize(R - vec3(back_shift.x, back_shift.y, 0.0));
-		vec3 env_back = 0.5 * (
-			reflect_env(rb1, rough + 0.35, day_k, day_tint, day_dir, micro) +
-			reflect_env(rb2, rough + 0.35, day_k, day_tint, day_dir, micro)
-		);
-		vec3 env_col = env_front + 0.22 * env_back * vec3(0.93, 0.97, 1.02);
+		vec3 env_col = env_front;
+		if (u_quality > 0.5) {
+			vec2 back_shift = tilt * (0.006 + 0.008 * thick) + ag_jit * (0.012 * (rough + 0.35));
+			vec3 rb1 = normalize(R + vec3(back_shift.x, back_shift.y, 0.0));
+			vec3 rb2 = normalize(R - vec3(back_shift.x, back_shift.y, 0.0));
+			vec3 env_back = 0.5 * (
+				reflect_env(rb1, rough + 0.35, day_k, day_tint, day_dir, micro) +
+				reflect_env(rb2, rough + 0.35, day_k, day_tint, day_dir, micro)
+			);
+			env_col += 0.22 * env_back * vec3(0.93, 0.97, 1.02);
+		}
 		env_col *= 1.0 + (0.08 + 0.14 * rough) * micro;
 
 		float refl_gain = reflect_k * glass_k * fresnel * (1.0 + 0.12 * cam_k);

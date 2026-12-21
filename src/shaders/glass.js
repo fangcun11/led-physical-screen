@@ -1,9 +1,10 @@
 export const GLASS_FRAG = `#version 300 es
 precision highp float;
 out vec4 outColor;
-/* GLASS pass v2: direction-space environment reflections on a curved cover glass.
-   - Reflection vector R = reflect(-V, N) sampled as an analytic room environment
-     (azimuth/elevation), so window/softbox reflections shift, taper and bend near edges.
+/* GLASS pass v2.1: direction-space environment reflections on a curved cover glass.
+   - Reflection vector R = reflect(-V, N) sampled from an optional equirectangular environment
+     map (uEnvMap, roughness -> mip LOD); when no map is configured it falls back to the
+     built-in analytic room (window/softbox) in azimuth/elevation space.
    - Rounded rim Fresnel + bevel refractive bend with RGB dispersion and crisp directional edge line.
    - Roughness diffuses reflections with an anisotropic AG micro-surface; restrained veiling glare.
    - Double-surface ghost reflection, Beer-Lambert absorption, dust/scratches/smudge, tone map. */
@@ -11,6 +12,11 @@ out vec4 outColor;
 uniform sampler2D uPanel;
 uniform sampler2D uB3;
 uniform sampler2D uB4;
+uniform sampler2D uEnvMap;
+uniform float uEnvEnabled;
+uniform float uEnvRot;
+uniform float uEnvGain;
+uniform float uEnvMaxLod;
 uniform vec2 uPhys;
 uniform vec2 uGrid;
 uniform float uHdrScale;
@@ -24,6 +30,7 @@ uniform float uDaylight;
 uniform float uDaylightTemp;
 uniform float uDaylightAngle;
 uniform float uCam;
+uniform float uQuality;
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
@@ -187,11 +194,30 @@ vec3 dayEnvDir(vec2 ang, float rough, vec3 tint, vec2 dir, float micro) {
 	return max(col, vec3(0.0));
 }
 
+/* Equirectangular map lookup: image centre (u=0.5) faces +Z (the viewer), right is +X,
+   top row is zenith (+Y). uEnvRot rotates the panorama around the vertical axis (radians).
+   LDR sRGB images are linearised then multiplied by the same HDR gain as the analytic lights. */
+vec2 envUv(vec3 r, float rot) {
+	float az = atan(r.x, r.z) - rot;
+	float el = asin(clamp(r.y, -1.0, 1.0));
+	return vec2(az / 6.28318531 + 0.5, 0.5 - el / 3.14159265);
+}
+
+vec3 envMapRadiance(vec3 refl, float rough) {
+	float lod = clamp(rough * 2.4, 0.0, uEnvMaxLod);
+	vec3 c = textureLod(uEnvMap, envUv(refl, uEnvRot), lod).rgb;
+	return pow(max(c, vec3(0.0)), vec3(2.2)) * 30.0 * uEnvGain;
+}
+
 vec3 reflectEnv(vec3 refl, float rough, float dayK, vec3 tint, vec2 dayDir, float micro) {
-	vec2 ang = envCoords(refl);
-	vec3 col = darkEnvDir(ang, rough, micro);
+	vec3 col;
+	if (uEnvEnabled > 0.5) {
+		col = envMapRadiance(refl, rough);
+	} else {
+		col = darkEnvDir(envCoords(refl), rough, micro);
+	}
 	if (dayK > 0.0001) {
-		col += dayEnvDir(ang, rough, tint, dayDir, micro) * dayK;
+		col += dayEnvDir(envCoords(refl), rough, tint, dayDir, micro) * dayK;
 	}
 	return max(col, vec3(0.0));
 }
@@ -333,17 +359,20 @@ void main() {
 			vnoise(p * 115.0 + vec2(27.7, 14.3))
 		) - 0.5;
 
-		/* Direction-space environment reflection: front + softly blurred double-surface ghost. */
+		/* Direction-space environment reflection: front + softly blurred double-surface ghost.
+		   Low quality (uQuality < 0.5) skips the two back-surface taps: 3 -> 1 env samples/pixel. */
 		vec3 envFront = reflectEnv(R, rough, dayK, dayTint, dayDir, micro);
-
-		vec2 backShift = tilt * (0.006 + 0.008 * thick) + agJit * (0.012 * (rough + 0.35));
-		vec3 rb1 = normalize(R + vec3(backShift.x, backShift.y, 0.0));
-		vec3 rb2 = normalize(R - vec3(backShift.x, backShift.y, 0.0));
-		vec3 envBack = 0.5 * (
-			reflectEnv(rb1, rough + 0.35, dayK, dayTint, dayDir, micro) +
-			reflectEnv(rb2, rough + 0.35, dayK, dayTint, dayDir, micro)
-		);
-		vec3 envCol = envFront + 0.22 * envBack * vec3(0.93, 0.97, 1.02);
+		vec3 envCol = envFront;
+		if (uQuality > 0.5) {
+			vec2 backShift = tilt * (0.006 + 0.008 * thick) + agJit * (0.012 * (rough + 0.35));
+			vec3 rb1 = normalize(R + vec3(backShift.x, backShift.y, 0.0));
+			vec3 rb2 = normalize(R - vec3(backShift.x, backShift.y, 0.0));
+			vec3 envBack = 0.5 * (
+				reflectEnv(rb1, rough + 0.35, dayK, dayTint, dayDir, micro) +
+				reflectEnv(rb2, rough + 0.35, dayK, dayTint, dayDir, micro)
+			);
+			envCol += 0.22 * envBack * vec3(0.93, 0.97, 1.02);
+		}
 		envCol *= 1.0 + (0.08 + 0.14 * rough) * micro;
 
 		float reflGain = reflectK * glassK * fresnel * (1.0 + 0.12 * camK);

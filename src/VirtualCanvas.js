@@ -77,6 +77,35 @@ export class VirtualCanvas {
     return this._height;
   }
 
+  /** Forwarded to the internal LedScreen: select performance tier ('low' | 'medium' | 'high'). */
+  setQuality(level) {
+    return this.led.setQuality(level);
+  }
+
+  getQuality() {
+    return this.led.getQuality();
+  }
+
+  /** Forwarded to the internal LedScreen: set an equirectangular reflection environment. */
+  setEnvironmentMap(source, options = {}) {
+    return this.led.setEnvironmentMap(source, options);
+  }
+
+  /** Forwarded to the internal LedScreen: change rotation/gain without re-uploading. */
+  setEnvironmentMapTransform(options = {}) {
+    return this.led.setEnvironmentMapTransform(options);
+  }
+
+  /** Forwarded to the internal LedScreen: clear the environment map (analytic fallback). */
+  clearEnvironmentMap() {
+    return this.led.clearEnvironmentMap();
+  }
+
+  /** Forwarded to the internal LedScreen: current environment map state. */
+  getEnvironmentMap() {
+    return this.led.getEnvironmentMap();
+  }
+
   _bindAutoLayout() {
     if (this._boundResize || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     this._boundResize = () => {

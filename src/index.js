@@ -1,7 +1,7 @@
 /**
  * LED Physical Screen — public library entry.
  */
-export { LedScreen } from './LedScreen.js';
+export { LedScreen, QUALITY_LEVELS } from './LedScreen.js';
 export { VirtualCanvas } from './VirtualCanvas.js';
 export { SceneBuffer } from './driver/SceneBuffer.js';
 export { TouchPanel, TOUCH_EVENTS } from './input/TouchPanel.js';

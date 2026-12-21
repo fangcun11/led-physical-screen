@@ -16,7 +16,8 @@
 - HDR 线性发光场（支持 `RGBA16F` 半浮点，不支持时退回 8-bit ×4 线性存储），4 级可分离高斯 PSF Bloom
 - 真实宽色域校准、逐颗灯珠/模组制造公差、32×32 模组拼缝
 - 视角衰减、完整盖板玻璃层、装配错位/旋转/高度误差、压痕 Mura 亮度场
-- 完整盖板玻璃层（独立 `GLASS` Pass）：圆角盖板曲面法线与方向空间环境反射（真实反射向量采样暗室柔光箱 / 透视 2×2 窗格自然光）、边缘倒角折射/色散与定向倒角高光、Beer-Lambert 青绿吸收、前后表面双面重影、各向异性 AG 雾面、灰尘/细划痕/指纹油膜；拍屏反光合并进同一玻璃层
+- 完整盖板玻璃层（独立 `GLASS` Pass）：圆角盖板曲面法线与方向空间环境反射（真实反射向量采样暗室柔光箱 / 透视 2×2 窗格自然光）、可选 **Equirectangular 全景环境贴图反射**（roughness → mip LOD 软化，未传贴图自动回退解析环境）、边缘倒角折射/色散与定向倒角高光、Beer-Lambert 青绿吸收、前后表面双面重影、各向异性 AG 雾面、灰尘/细划痕/指纹油膜；拍屏反光合并进同一玻璃层
+- 性能档位 `low / medium / high`（Web 与 Godot 同语义）：控制反射采样次数与输出分辨率 / DPR 上限
 - 拍屏模式：相机 AE/AWB、PWM 条带、滚动快门、ISP 锐化/色度抽样/眩光
 
 **驱动与硬件非理想性**
@@ -104,6 +105,7 @@ npm run preview  # 预览 dist/
 │       ├── biliFallback.js    # 默认视频的临时 CDN 直链（部署前刷新）
 │       ├── scenes.js          # 播放页 / 纯色卡 / 驱动测试卡（多分辨率适配）
 │       ├── panel.js           # 硬件参数面板 + 分辨率选择
+│       ├── assets/studio_env.png  # 演示用 2048×1024 Equirectangular 全景环境贴图
 │       └── styles/            # 页面样式 + 内嵌字体的 @font-face
 ├── tests/                     # Vitest 单元测试（硬件/字体/缓冲/着色器/触摸/分辨率/演示场景/虚拟画布/扫描线/B 站解析）
 ├── .github/workflows/ci.yml   # GitHub Actions：npm ci + test + build
@@ -352,7 +354,9 @@ requestAnimationFrame(frame);
 - `setResolution(width, height)` 切换 LED 逻辑分辨率，虚拟画布随之重建并清空；切换后重新绘制即可
 - 如果绕过返回的上下文直接改内部 canvas 像素（例如 `vc.canvas.getContext('2d')` 原生调用），调用 `vc.invalidate()` 标记下一帧重新采样
 - 完整引擎能力仍通过 `vc.led` 使用，例如 `vc.led.setHardware({ daylight: 1 })`、`vc.led.setExposure(...)`、`vc.led.getState()`；`dispose()` 会停止循环、移除 resize 监听并释放 WebGL 资源（不会移除真实 canvas 元素）
-- 演示页访问 `?virtual=1` 可查看 VirtualCanvas 2D 绘制示例（`?virtual=1&res=128x256&daylight=1` 等参数同样生效）
+- **全景环境贴图反射**：`vc.setEnvironmentMap(source, { rotation, gain })`（转发到 `LedScreen`），`source` 支持 URL、`HTMLImageElement`、`HTMLCanvasElement`、`ImageBitmap` 或 `ImageData`，返回 `Promise<EnvironmentMapInfo>`；`null` / `vc.clearEnvironmentMap()` 回退到内置解析式环境；`vc.setEnvironmentMapTransform({ rotation, gain })` 可在不重新上传的情况下修改朝向与亮度；`vc.getEnvironmentMap()` 查看状态。也可在构造 options 中传 `environmentMap` / `environmentRotation` / `environmentGain`
+- **性能档位**：构造 options 传 `quality: 'low' | 'medium' | 'high'`（默认 `high`），或运行时 `vc.setQuality(level)` / `vc.getQuality()`。`low`：DPR 上限 1.5、每像素 1 次反射采样（跳过后表面两点重影）；`medium`：DPR 上限 2.5、3 次采样；`high`：DPR 上限 3.5、3 次采样
+- 演示页访问 `?virtual=1` 可查看 VirtualCanvas 2D 绘制示例（`?virtual=1&res=128x256&daylight=1` 等参数同样生效）。演示默认加载内置全景图 `studio_env.png`：`?env=0` 回退解析环境，`?env=<自定义全景图URL>` 替换贴图，`?envRot=90&envGain=1.2` 调整朝向/亮度，`?quality=low|medium|high` 切换性能档位；开启 `daylight` 且未显式指定 `env` 时使用解析窗光（避免与全景图中的窗户重复叠加）
 - 演示页访问 `?virtual=1&bili=1` 可让虚拟画布播放一段 B 站竖屏视频：`<video crossorigin="anonymous">` → `ctx.drawImage(video)` → VirtualCanvas → LED 物理屏；`?virtual=1&bvid=BV号` 可换视频，`?virtual=1&video=<允许跨域的 MP4 地址>` 可播放任意直链。轻点画面播放/暂停，长按画面开/关声音
 
 ## 硬件参数
@@ -402,7 +406,7 @@ URL 查询参数使用兼容原型的短别名，例如：
 画面先由 `PRESENT` 渲染成线性 HDR 面板光并写入离屏 `panelT`（优先 `RGBA16F`，不可用时退回 `RGBA8` ×4 缩放存储），随后由独立的 `GLASS` Pass 完成盖板玻璃与最终曝光/色调映射：
 
 1. **透射与折射**：视差在 `PRESENT` 的解析灯珠坐标阶段完成，避免高分辨率摩尔纹；`GLASS` 在盖板四周倒角区对面板 UV 做向内的边缘折射弯折（默认约 1.9 颗灯珠、随厚度最高约 3.2 颗），并按 R/G/B 分别偏移形成色散彩边（`edgeDisp = 0.09 + 0.05 × 厚度`）；Beer-Lambert 吸收让厚玻璃和边缘略偏青绿
-2. **方向空间环境反射**：盖板圆角区用曲面法线 `N` 与视向量算出真实反射向量 `R = reflect(-V, N)`，映射到房间的方位角/俯仰角后再采样解析环境——窗格和柔光箱会随视角平移，并在圆角边缘自然透视收窄、弯折，而不是贴在屏幕平面上的 2D 图层
+2. **方向空间环境反射**：盖板圆角区用曲面法线 `N` 与视向量算出真实反射向量 `R = reflect(-V, N)`，映射到房间的方位角/俯仰角后再采样解析环境——窗格和柔光箱会随视角平移，并在圆角边缘自然透视收窄、弯折，而不是贴在屏幕平面上的 2D 图层。传入 Equirectangular 全景环境贴图时，改为沿同一反射向量 `R` 做 `textureLod(uEnvMap, envUv(R), clamp(rough × 2.4, 0, maxLod))` 采样：`glassRough` 直接控制 mip 模糊程度（0 清晰、1 默认柔化、2 更雾），`glassReflect` 控制反射强度，仍保留圆角曲面透视、倒角、双面重影与 AG 调制；未设置贴图时自动回退到解析式环境
 3. **自然光与窗光**：`daylight` 控制强度（默认 `0` 保持暗室观感）、`daylightTemp` 控制 2500~9000K 色温、`daylightAngle` 控制方向；窗格在环境球上按方向移动（半角约 0.185×0.235 rad，约占屏宽三分之一），含透视 2×2 窗格、圆角窗框、十字窗棂、天空渐变、云层与太阳高光；HDR 辐射使上部窗格接近局部过曝、窗棂保持深色对比，`glassRough` 柔化窗棂与窗沿并降低太阳锐度；面纱眩光被压低以保留屏幕对比度
 4. **菲涅尔与暗室环境**：Schlick 近似（F0 = 0.04），圆角区 `edgeRim` 增强边缘 Fresnel 权重；暗室环境由冷色顶/墙漫射 + 一块可辨识的 HDR 柔光箱（扩散面、内部热区、微棱纹、热灯芯）+ 冷色辅灯带组成，rough 控制其模糊半径与能量；前表面清晰反射 + 后表面沿反射向量偏移并用两点模糊采样（权重 22%）形成双面反射
 5. **双面重影**：前表面清晰反射 + 后表面偏移且略虚的反射；面板内部反射形成随厚度/视角变化的次级像，带轻微色散彩边
@@ -415,11 +419,35 @@ URL 查询参数使用兼容原型的短别名，例如：
 
 初版（v5）相对原始实现的玻璃层对比见 [`docs/glass-before-after.png`](docs/glass-before-after.png)。
 
+### 环境贴图与性能档位（Web + Godot）
+
+```js
+import { VirtualCanvas } from './src/index.js';
+
+const vc = new VirtualCanvas(document.querySelector('#gl'), { quality: 'high' });
+await vc.setEnvironmentMap('studio_env.png', { rotation: 0, gain: 1 });
+vc.setEnvironmentMapTransform({ rotation: 90, gain: 1.1 }); // 不重新上传，只调朝向/亮度
+await vc.clearEnvironmentMap();                             // 回退解析式环境
+```
+
+- **全景图约定**：2:1 Equirectangular，`u = 0.5` 对应 `+Z`（朝向屏幕/观察者，即反射中心），右侧 `+X`，上排为天顶 `+Y`；`rotation` 单位为度，绕竖轴旋转全景图；`gain` 范围 `0 ~ 16`，默认 `1`
+- **亮度模型**：LDR sRGB 贴图在 shader 内 `pow(c, 2.2)` 线性化，再乘以 `30 × gain`（与解析 HDR 柔光箱/窗格的辐射量级对齐）；Web 端上传后 `generateMipmap`，Godot 端对无 mipmap 的 `Texture2D` 自动复制并 `generate_mipmaps()`，两端共用同一 `envUv` / `envMapRadiance` 数学
+- **与自然光的关系**：全景贴图仅替换暗室解析环境；`daylight` 是独立的解析窗光层，可以在贴图之上叠加（`daylight=0` 时只用贴图）。演示页在开启自然光且未显式指定贴图时自动使用解析窗光，Godot Demo 长按切换自然光时也会自动关闭/恢复全景贴图，便于 A/B 对比
+- **性能档位**：
+
+| 档位 | Web DPR 上限 | Godot 输出 Pass 长边上限 | 玻璃反射采样 / 像素 |
+| --- | --- | --- | --- |
+| `low` | 1.5 | 1024 | 1（只采样前表面，跳过双面重影的两点） |
+| `medium` | 2.5 | 1536 | 3（前表面 + 双面重影两点） |
+| `high`（默认） | 3.5 | 2048 | 3 |
+
+双端演示与对比见 [`docs/env-map-comparison.png`](docs/env-map-comparison.png)，全景源图见 [`docs/studio-env-map.jpg`](docs/studio-env-map.jpg)（`src/demo/assets/studio_env.png` 与 `godot/demo/assets/studio_env.png`，2048×1024 程序化生成的暗室工作室：左侧天光窗 + 右侧柔光箱/冷色灯带）。
+
 | 参数 | 默认 | 范围 | 说明 |
 | --- | --- | --- | --- |
 | `glass` | `1` | 0~2 | 玻璃层总强度；`0` 时直通（只做曝光/色调映射） |
 | `glassThickness` | `1` | 0~3 | 厚度倍率：折射视差、色散、重影偏移、吸收与倒角 |
-| `glassRough` | `1` | 0~2 | AG 表面粗糙度：雾度散射、环境反射软化、重影对比 |
+| `glassRough` | `1` | 0~2 | AG 表面粗糙度：雾度散射、环境反射软化（全景贴图模式下映射为 mip LOD = rough × 2.4）、重影对比 |
 | `glassReflect` | `1` | 0~2 | 环境反射强度（方向空间柔光箱 / 窗格反射与倒角高光）；拍屏模式下小幅增强（+12%） |
 | `glassDirt` | `0.4` | 0~2 | 灰尘 / 细划痕 / 指纹油膜强度；`0` 完全干净 |
 | `daylight` | `0` | 0~2 | 自然光 / 窗光强度；`0` 关闭（保持暗室默认观感） |
@@ -443,8 +471,9 @@ URL 查询参数使用兼容原型的短别名，例如：
 
 ## 工程化与回归保护
 
-- `npm test`：75 个单元测试（11 个测试文件），覆盖硬件默认值/钳制/URL 参数（含 `res` 与玻璃分项）、多分辨率常量/校验/预设、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制与缩放、演示场景多分辨率适配、着色器关键回归点与分辨率 uniform、独立 GLASS Pass 契约与方向空间环境反射契约、TouchPanel 坐标映射/多指/手势/合成输入/分辨率同步、VirtualCanvas 脏帧采样/提交/布局/分辨率切换/生命周期、行扫描连续帧防饥饿、B 站 playurl 解析与代理兜底
+- `npm test`：84 个单元测试（12 个测试文件），覆盖硬件默认值/钳制/URL 参数（含 `res` 与玻璃分项）、多分辨率常量/校验/预设、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制与缩放、演示场景多分辨率适配、着色器关键回归点与分辨率 uniform、独立 GLASS Pass 契约与方向空间环境反射契约、Equirectangular 环境贴图 / 性能档位的 Web+Godot 双端契约、TouchPanel 坐标映射/多指/手势/合成输入/分辨率同步、VirtualCanvas 脏帧采样/提交/布局/分辨率切换/生命周期、行扫描连续帧防饥饿、B 站 playurl 解析与代理兜底
 - `tests/glass.test.js`：验证盖板玻璃默认值/范围/URL 别名/钳制，以及 `PRESENT` 只输出线性 HDR、`GLASS` 包含全部物理阶段和 `glass=0` 直通、反射向量与方向空间环境采样契约、`CAM` 不再写死旧斜向反光
+- `tests/envMap.test.js`：验证 Web 与 Godot 玻璃 shader 的 `uEnvMap` / `u_env_map` 采样公式、mip LOD、线性化增益与解析 fallback 分支一致；`LedScreen` / `VirtualCanvas` / Godot `LedScreen` / `LedVirtualCanvas` 的环境贴图 API、参数钳制、mipmap 生成与清空回退；`low / medium / high` 性能档位在双端 shader 与 API 中语义一致
 - `tests/resolution.test.js`：验证 32 倍数校验、模组数上限、预设表与 `parseResolution()` 格式
 - `tests/demoScenes.test.js`：验证五种预设及任意合法分辨率下三个演示场景均可绘制并填满缓冲
 - `tests/touchPanel.test.js`：验证逻辑坐标换算与边界钳制、`setResolution()` 后的映射更新、主触点手势、移动取消、长按/双击时序、`inject()` 与 `dispose()` 清理
@@ -457,12 +486,14 @@ URL 查询参数使用兼容原型的短别名，例如：
 仓库的 [`godot/`](./godot/) 目录提供了原生 Godot 4.8+（GDScript + CanvasItem Shader）移植版，与 Web 版共享同一套 43 键硬件参数 schema、默认值、分辨率规则和预设，并补齐了全部渲染 Pass 与动态模拟：
 
 - `LedVirtualCanvas`：逻辑分辨率 `SubViewport` 虚拟画布 + 内嵌 `LedScreen`；只需写 `draw_callback` 做 2D 绘制，或向 `get_canvas_root()` 挂载节点。
-- `LedScreen`：接收任意 `Texture2D`（`ViewportTexture` / `ImageTexture` / 视频帧等），提供多分辨率 LED + 玻璃 + 拍屏物理渲染。
+- `LedScreen`：接收任意 `Texture2D`（`ViewportTexture` / `ImageTexture` / 视频帧等），提供多分辨率 LED + 玻璃 + 拍屏物理渲染；`set_environment_map(texture, rotation_deg, gain)` / `set_environment_map_transform(...)` / `clear_environment_map()` / `get_environment_map()` 与 `set_quality("low"|"medium"|"high")` 与 Web 端同语义。
 - 完整管线：行扫描揭露（`driverDelay` 斜切）→ 烧屏累积 → EMIT（PWM/BCM/打散、缺陷、公差、二维热场 RC+扩散、IR 压降/纹波、热点老化、响应拖尾）→ 4 级 HDR Bloom → PRESENT（三芯片灯珠、装配、Mura、视角、邻格串扰、4 级 Bloom）→ GLASS（盖板/自然光/AG 雾度）→ 可选 CAM 拍屏 ISP。
 - 运行 Demo：用 Godot 4.8 打开 `godot/project.godot`，或执行 `godot --path godot`；逻辑测试 `godot --headless --path godot --script res://tests/smoke_test.gd`，OpenGL 渲染测试 `godot --path godot --rendering-driver opengl3 --script res://tests/render_test.gd`。
 - API、参数支持表、测试与实现差异见 [`godot/README.md`](./godot/README.md)。
 
-![Godot demo](./docs/godot-preview.png)
+![Godot demo：默认加载全景环境贴图反射](./docs/godot-preview.png)
+
+![解析式环境 vs 全景环境贴图 vs 全景贴图 + 拍屏模式](docs/env-map-comparison.png)
 
 ## 许可证
 
