@@ -17,9 +17,15 @@ describe('shader sources', () => {
     expect(EMIT_FRAG).not.toMatch(/\?\s*bcmGain\s*\(/);
   });
 
-  it('retains the key physical passes and uniforms', () => {
-    expect(EMIT_FRAG).toContain('uniform vec3 uModState[32]');
+  it('retains the key physical passes and resolution uniforms', () => {
+    expect(EMIT_FRAG).toContain('uniform vec2 uGrid');
+    expect(EMIT_FRAG).toContain('uniform int uModCols');
+    expect(EMIT_FRAG).toContain('uniform sampler2D uModState');
+    expect(EMIT_FRAG).not.toContain('uModState[32]');
     expect(EMIT_FRAG).toContain('uniform float uPwmLevels');
+    expect(PRESENT_FRAG).toContain('uniform vec2 uGrid');
+    expect(PRESENT_FRAG).not.toContain('const float GW');
+    expect(PRESENT_FRAG).not.toContain('const float GH');
     expect(PRESENT_FRAG).toContain('uniform float uGlass');
     expect(CAM_FRAG).toContain('uniform vec3 uAWB');
   });

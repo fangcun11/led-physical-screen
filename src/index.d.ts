@@ -39,25 +39,45 @@ export interface HardwareParams {
   hotAge: number;
 }
 
+export type HardwareSpec = Readonly<Record<keyof HardwareParams, readonly [number, number, number]>>;
 export type HardwarePatch = Partial<HardwareParams> & Record<string, unknown>;
 
 export const DEFAULT_HARDWARE: Readonly<HardwareParams>;
-export const HARDWARE_SPEC: Readonly<Record<keyof HardwareParams, readonly [number, number, number]>>;
+export const HARDWARE_SPEC: HardwareSpec;
 export const HARDWARE_QUERY_ALIASES: Readonly<Record<string, keyof HardwareParams>>;
 export function clampHardwareValue(value: unknown, spec: readonly [number, number, number]): number;
-export function applyHardwarePatch(hardware: HardwareParams, patch: HardwarePatch): {
+export function hardwareSpecForResolution(width?: number, height?: number): HardwareSpec;
+export function applyHardwarePatch(hardware: HardwareParams, patch: HardwarePatch, spec?: HardwareSpec): {
   camToggled: boolean;
   scanTouched: boolean;
   responseTouched: boolean;
 };
+export interface ResolutionInfo {
+  readonly width: number;
+  readonly height: number;
+  readonly modsX: number;
+  readonly modsY: number;
+  readonly mods: number;
+}
+export interface ResolutionPreset extends ResolutionInfo {
+  readonly key: string;
+  readonly label: string;
+}
+export const RESOLUTION_PRESETS: readonly ResolutionPreset[];
+export function normalizeResolution(width?: number, height?: number): ResolutionInfo;
+export function parseResolution(value: string): ResolutionInfo | null;
 export interface ParsedHardwareQuery {
   patch: Partial<HardwareParams>;
   view: number | null;
   exposure: number | null;
+  resolution: ResolutionInfo | null;
 }
 export function parseHardwareQuery(search: string): ParsedHardwareQuery;
 
 export interface LedScreenOptions {
+  width?: number;
+  height?: number;
+  resolution?: { width: number; height: number } | [number, number];
   exposure?: number;
   hardware?: HardwarePatch;
   onHardwareChange?: (hardware: HardwareParams) => void;
@@ -74,6 +94,8 @@ export interface LedState {
   halfFloat: boolean;
   hdrScale: number;
   size: [number, number];
+  resolution: [number, number];
+  modules: [number, number];
   cellPx: number;
   modHeat: number[];
   modSag: number[];
@@ -89,6 +111,12 @@ export class LedScreen {
   constructor(canvas: HTMLCanvasElement, options?: LedScreenOptions);
   readonly canvas: HTMLCanvasElement;
   readonly HW: HardwareParams;
+  readonly width: number;
+  readonly height: number;
+  readonly modsX: number;
+  readonly modsY: number;
+  readonly mods: number;
+  HARDWARE_SPEC: HardwareSpec;
   exposure: number;
   firstFrame: boolean;
   onHardwareChange: ((hardware: HardwareParams) => void) | null;
@@ -96,6 +124,8 @@ export class LedScreen {
   getHardware(): HardwareParams;
   setHardware(patch: HardwarePatch): HardwareParams;
   resetHardware(): void;
+  getResolution(): ResolutionInfo;
+  setResolution(width: number, height: number): ResolutionInfo;
   setExposure(value: number): number;
   dimDuty(): number;
   renderPipeline(): void;
@@ -155,15 +185,22 @@ export interface Glyph {
   bits: Uint8Array;
 }
 
+export interface SceneBufferOptions {
+  width?: number;
+  height?: number;
+}
+
 export class SceneBuffer {
-  constructor(data?: Uint8Array, font?: DotFont | null);
+  constructor(data?: Uint8Array | null, font?: DotFont | null, options?: SceneBufferOptions);
   data: Uint8Array;
   font: DotFont | null;
+  readonly width: number;
+  readonly height: number;
   pixel(x: number, y: number, color: Color): void;
   rect(x: number, y: number, w: number, h: number, color: Color): void;
   clear(color?: Color): void;
   copyFrom(source: ArrayLike<number>): void;
-  drawBitmap(rows: string[], x0: number, y0: number, color: Color): void;
+  drawBitmap(rows: string[], x0: number, y0: number, color: Color, scale?: number): void;
   textWidth(str: string, fk?: '12' | '10'): number;
   drawText(
     str: string,
@@ -172,6 +209,7 @@ export class SceneBuffer {
     color: Color,
     fk?: '12' | '10',
     align?: 'left' | 'center' | 'right',
+    scale?: number,
   ): number;
 }
 
@@ -222,8 +260,9 @@ export const TOUCH_EVENTS: readonly TouchEventName[];
 export class TouchPanel {
   constructor(target: HTMLElement | HTMLCanvasElement, options?: TouchPanelOptions);
   readonly target: HTMLElement | HTMLCanvasElement;
-  readonly width: number;
-  readonly height: number;
+  width: number;
+  height: number;
+  setResolution(width: number, height: number): { width: number; height: number };
   on(type: 'touch', handler: (event: TouchEventPayload) => void): () => void;
   on(type: GestureType, handler: (event: GestureEventPayload) => void): () => void;
   off(type: 'touch', handler: (event: TouchEventPayload) => void): void;
@@ -234,6 +273,8 @@ export class TouchPanel {
 
 export const GW: number;
 export const GH: number;
+export const MODULE_SIZE: number;
+export const MAX_MODULES: number;
 export const MODS_X: number;
 export const MODS_Y: number;
 export const MODS: number;

@@ -1,3 +1,5 @@
+import { GW, GH, MODULE_SIZE, MODS, parseResolution } from './constants.js';
+
 /**
  * Hardware simulation parameters.
  *
@@ -56,6 +58,29 @@ export const HARDWARE_SPEC = Object.freeze({
   assembly: [0, 2, 0], mura: [0, 2, 0], glass: [0, 2, 0], isp: [0, 2, 0], hotAge: [0, 2, 0],
 });
 
+/**
+ * Scale defect-count limits with the screen area / module count / row / column count.
+ * The default 128×256 panel returns the exported HARDWARE_SPEC unchanged.
+ */
+export function hardwareSpecForResolution(width = GW, height = GH) {
+  if (width === GW && height === GH) return HARDWARE_SPEC;
+  const areaK = (width * height) / (GW * GH);
+  const mods = (width / MODULE_SIZE) * (height / MODULE_SIZE);
+  const modK = mods / MODS;
+  const scaled = (base, k) => Math.max(1, Math.round(base * k));
+  return Object.freeze({
+    ...HARDWARE_SPEC,
+    deadPixels: [0, scaled(384, areaK), 1],
+    weakPixels: [0, scaled(384, areaK), 1],
+    stuckPixels: [0, scaled(128, areaK), 1],
+    blinkPixels: [0, scaled(128, areaK), 1],
+    deadClusters: [0, scaled(12, modK), 1],
+    deadRows: [0, Math.max(1, Math.round(4 * height / GH)), 1],
+    deadCols: [0, Math.max(1, Math.round(4 * width / GW)), 1],
+    moduleFail: [0, scaled(4, modK), 1],
+  });
+}
+
 /** Short URL query keys kept compatible with the original single-file prototype. */
 export const HARDWARE_QUERY_ALIASES = Object.freeze({
   dead: 'deadPixels', weak: 'weakPixels', stuck: 'stuckPixels', blink: 'blinkPixels',
@@ -81,29 +106,29 @@ export function clampHardwareValue(value, spec) {
  * Mutates `hardware` in place from a partial patch.
  * Returns side-effect flags so the WebGL layer can react (reset AE/AWB, finish scan, etc.).
  */
-export function applyHardwarePatch(hardware, patch) {
+export function applyHardwarePatch(hardware, patch, spec = HARDWARE_SPEC) {
   const flags = { camToggled: false, scanTouched: false, responseTouched: false };
   if (!patch || typeof patch !== 'object') return flags;
   const prevCam = hardware.camera > 0.5;
-  for (const key of Object.keys(HARDWARE_SPEC)) {
+  for (const key of Object.keys(spec)) {
     if (!(key in patch)) continue;
     let value = patch[key];
     if (key === 'camera') value = (value === true || value === 1 || value === '1' || value === 'true') ? 1 : 0;
     if (key === 'scanHz' && hardware.scanHz !== Math.round(Number(value))) flags.scanTouched = true;
     if (key === 'responseMs') flags.responseTouched = true;
-    hardware[key] = clampHardwareValue(value, HARDWARE_SPEC[key]);
+    hardware[key] = clampHardwareValue(value, spec[key]);
   }
   if ((hardware.camera > 0.5) !== prevCam) flags.camToggled = true;
   return flags;
 }
 
 /**
- * Parse the demo's URL query string into { patch, view, exposure }.
+ * Parse the demo's URL query string into { patch, view, exposure, resolution }.
  * Pure function so it can be unit tested outside the browser.
  */
 export function parseHardwareQuery(search) {
   const q = new URLSearchParams(search || '');
-  const result = { patch: {}, view: null, exposure: null };
+  const result = { patch: {}, view: null, exposure: null, resolution: null };
   if (!q.toString()) return result;
 
   for (const [key, prop] of Object.entries(HARDWARE_QUERY_ALIASES)) {
@@ -119,5 +144,6 @@ export function parseHardwareQuery(search) {
     const n = Number(q.get('exposure'));
     if (Number.isFinite(n)) result.exposure = Math.max(0.05, Math.min(1.2, n));
   }
+  if (q.has('res')) result.resolution = parseResolution(q.get('res'));
   return result;
 }

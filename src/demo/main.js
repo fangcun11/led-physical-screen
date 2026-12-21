@@ -5,6 +5,7 @@ import { DotFont } from '../driver/dotFont.js';
 import { SceneBuffer } from '../driver/SceneBuffer.js';
 import { TouchPanel } from '../input/TouchPanel.js';
 import { parseHardwareQuery } from '../hardware.js';
+import { parseResolution } from '../constants.js';
 import { initHardwarePanel } from './panel.js';
 import {
   DUR,
@@ -15,23 +16,39 @@ import {
 } from './scenes.js';
 
 const canvas = document.getElementById('gl');
+const initialQuery = parseHardwareQuery(location.search);
 
 let panel = null;
 let led;
 try {
-  led = new LedScreen(canvas, {
+  const screenOptions = {
     onHardwareChange() {
       if (panel) panel.sync();
     },
-  });
+  };
+  if (initialQuery.resolution) {
+    screenOptions.width = initialQuery.resolution.width;
+    screenOptions.height = initialQuery.resolution.height;
+  }
+  led = new LedScreen(canvas, screenOptions);
 } catch (error) {
   document.body.innerHTML = '<p style="color:#fff;font:14px sans-serif;padding:20px">当前浏览器不支持 WebGL2</p>';
   throw error;
 }
 
 const font = new DotFont();
-const scene = new SceneBuffer(led.sceneData, font);
-const playerBg = buildPlayerBackground();
+let scene;
+let playerBg;
+let touch = null;
+let lastKey = '';
+
+function rebuildScene() {
+  const { width, height } = led.getResolution();
+  scene = new SceneBuffer(led.sceneData, font, { width, height });
+  playerBg = buildPlayerBackground(width, height);
+  if (touch) touch.setResolution(width, height);
+}
+rebuildScene();
 
 let playing = true;
 let pos = 53000;
@@ -52,11 +69,30 @@ function layout() {
   led.layout(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
 }
 
-panel = initHardwarePanel(led);
+function changeResolution(width, height) {
+  const current = led.getResolution();
+  if (current.width === width && current.height === height) return current;
+  led.setResolution(width, height);
+  rebuildScene();
+  layout();
+  led.resetEmitHistory();
+  lastKey = '';
+  redraw();
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('res', width + 'x' + height);
+    history.replaceState(null, '', url);
+  } catch (_) {
+    /* history / URL unavailable in some embedded contexts */
+  }
+  return led.getResolution();
+}
+
+panel = initHardwarePanel(led, { onResolutionChange: changeResolution });
 window.addEventListener('resize', () => layout());
 
 function applyQuery() {
-  const { patch, view, exposure } = parseHardwareQuery(location.search);
+  const { patch, view, exposure } = initialQuery;
   if (view !== null) viewMode = view;
   if (exposure !== null) led.setExposure(exposure);
   if (Object.keys(patch).length) led.setHardware(patch);
@@ -68,11 +104,12 @@ function cycleView() {
   redraw();
 }
 
-const touch = new TouchPanel(canvas, {
+touch = new TouchPanel(canvas, {
   longPressMs: 520,
   doubleTapMs: 340,
   moveTolerance: 14,
 });
+touch.setResolution(led.width, led.height);
 touch.on('doubleTap', () => {
   if (!panel.isOpen()) cycleView();
 });
@@ -106,7 +143,6 @@ window.addEventListener('keydown', (e) => {
 
 /* ---------------- 启动与动态调度 ---------------- */
 let keyNow = '';
-let lastKey = '';
 let lastT = performance.now();
 
 function tick(now) {
@@ -152,6 +188,15 @@ window.__led = {
   setPos(ms) { pos = ms; redraw(); },
   setHardware(patch) { return led.setHardware(patch); },
   getHardware() { return led.getHardware(); },
+  getResolution() { return led.getResolution(); },
+  setResolution(width, height) {
+    if (typeof width === 'string') {
+      const parsed = parseResolution(width);
+      if (!parsed) throw new RangeError('Resolution must be WIDTHxHEIGHT, multiples of 32');
+      return changeResolution(parsed.width, parsed.height);
+    }
+    return changeResolution(Number(width), Number(height));
+  },
   setCamera(v) { return led.setHardware({ camera: v ? 1 : 0 }); },
   clearBurnIn() { led.clearBurnIn(); },
   openPanel(v) { panel.setOpen(v === undefined ? true : !!v); },

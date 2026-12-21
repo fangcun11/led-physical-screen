@@ -22,7 +22,8 @@ function finiteOr(value, fallback) {
 }
 
 /**
- * Logical touch panel / touch-controller model for a 128×256 screen.
+ * Logical touch panel / touch-controller model for a logical-resolution screen
+ * (default 128×256; update with `setResolution` after the LED panel changes).
  *
  * - Maps DOM Pointer Events (mouse, touch, pen) to logical screen pixels.
  * - Emits raw `touch` events: down / move / up / cancel.
@@ -66,6 +67,13 @@ export class TouchPanel {
     target.addEventListener('pointerup', this._onPointerUp);
     target.addEventListener('pointercancel', this._onPointerCancel);
     target.addEventListener('contextmenu', this._onContextMenu);
+  }
+
+  /** Update logical screen dimensions after the LED panel resolution changes. */
+  setResolution(width, height) {
+    this.width = Math.max(1, Math.round(finiteOr(width, this.width)));
+    this.height = Math.max(1, Math.round(finiteOr(height, this.height)));
+    return { width: this.width, height: this.height };
   }
 
   /**

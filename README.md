@@ -2,7 +2,7 @@
 
 [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue.svg)](./LICENSE)
 
-用 **WebGL2** 从物理特性上模拟一块 **128×256 低分辨率 RGB LED 点阵屏**：输入是 128×256 的 8-bit RGBA 驱动缓冲（1 格 = 1 颗 SMD 三合一灯珠），输出是有真实像素颗粒、发光串扰、模组拼缝、视角衰减、电源压降、热场、老化与拍屏伪影的 LED 面板；同时提供独立的 `TouchPanel` 触摸接口，把指针事件映射成逻辑屏幕坐标和触摸手势。
+用 **WebGL2** 从物理特性上模拟一块低分辨率 RGB LED 点阵屏（默认 **128×256**，支持多分辨率）：输入是逻辑分辨率的 8-bit RGBA 驱动缓冲（1 格 = 1 颗 SMD 三合一灯珠），输出是有真实像素颗粒、发光串扰、模组拼缝、视角衰减、电源压降、热场、老化与拍屏伪影的 LED 面板；同时提供独立的 `TouchPanel` 触摸接口，把指针事件映射成逻辑屏幕坐标和触摸手势。
 
 本项目从单文件原型重构而来，保留原有画面与全部物理特性，并拆分为可复用引擎模块 + 演示页面 + 自动化测试。
 
@@ -24,20 +24,30 @@
 - 11-bit PWM 量化、PWM 频率、逐行扫描刷新与行驱动传播延迟（斜切）
 - 电流/PWM/混合三种调光，低电流波长漂移
 - 缺陷谱系：坏点、弱灯、常亮、闪烁、坏点簇、失效整行/整列、失效模组（**默认全部为 0**，接口可注入）
-- 动态热场：4×8 模组 RC 发热 + 二维四邻域扩散 + 边缘散热 + 热点加速老化
+- 动态热场：按分辨率划分的 32×32 模组网格（默认 4×8）RC 发热 + 二维四邻域扩散 + 边缘散热 + 热点加速老化
 - 供电网络：顶部汇流排 IR 压降 + 横向母线电阻 + DC-DC 电源纹波
 - 灯珠响应拖尾、行列电容串扰余辉、烧屏残影累积、蓝光衰减更快的老化模型
 
+**多分辨率**
+
+- 逻辑分辨率宽高必须是 32 的整数倍（保证 32×32 完整模组），总模组数上限 128（最大 256×512 点阵）
+- 预设：`64×128`、`128×128`、`128×256`（默认）、`256×256`、`256×512`
+- 构造参数支持 `{ width, height }` 或 `{ resolution: [w, h] }`；运行时可用 `setResolution(width, height)` 重建缓冲与纹理，并重置热场 / 烧屏 / 相机状态
+- 着色器去除 128×256 硬编码，统一使用 `uGrid`；模组状态从固定 `vec3[32]` 改为 `mods×1` 状态纹理，不受 32 模组限制
+- 缺陷数量上限随面积 / 模组 / 行 / 列缩放；`hardwareSpecForResolution()` 可返回对应分辨率的上限表
+- 演示页支持面板切换分辨率或 `?res=256x256` 查询参数，三个场景均会适配当前分辨率
+
 **点阵内容与驱动缓冲**
 
-- 128×256 RGBA 驱动缓冲；`SceneBuffer` 提供像素、矩形、位图和文本绘制
-- `LedScreen.submitFrame(rgba)` 支持直接提交外部 128×256 RGBA 帧，复用现有扫描/上传流程
+- 当前逻辑分辨率的 RGBA 驱动缓冲；`SceneBuffer` 提供像素、矩形、位图、文本绘制（支持 `{ width, height }` 与整数缩放）
+- `LedScreen.submitFrame(rgba)` 支持直接提交当前分辨率的 RGBA 帧，复用现有扫描/上传流程
 - 1-bit 点阵中文字体烘焙（12px / 10px），阈值 160 修正 Windows DirectWrite 灰阶抗锯齿导致的糊字
 - 演示页包含三种画面：播放页、纯色测试卡、驱动/灰阶测试卡
 
 **触摸面板接口**
 
-- `TouchPanel` 将鼠标 / 触摸 / 手写笔 Pointer Events 映射到 128×256 逻辑像素坐标（`x/y` 整数 + `nx/ny` 归一化）
+- `TouchPanel` 将鼠标 / 触摸 / 手写笔 Pointer Events 映射到当前逻辑分辨率的像素坐标（`x/y` 整数 + `nx/ny` 归一化）
+- `TouchPanel.setResolution(width, height)` 在引擎分辨率切换后同步触摸坐标映射
 - 原始触摸事件：`touch`（`down` / `move` / `up` / `cancel`，含多指 `id` 与 `pointerType`）
 - 基础手势：`tap` / `doubleTap` / `longPress`；支持 `inject()` 合成触摸用于脚本与自动化测试
 - 演示页原有“双击切换画面 / 长按开关参数面板”已迁移到 `TouchPanel`，交互语义保持不变
@@ -62,8 +72,8 @@ npm run preview  # 预览 dist/
 ├── src/
 │   ├── index.js               # 库入口（对外导出）
 │   ├── index.d.ts             # TypeScript 类型声明
-│   ├── constants.js           # 分辨率、模组网格、调色板、视图枚举
-│   ├── hardware.js            # 硬件参数默认值、范围、URL 参数解析
+│   ├── constants.js           # 默认分辨率、模组尺寸、分辨率校验/预设、调色板、视图枚举
+│   ├── hardware.js            # 硬件参数默认值、范围、按分辨率缩放、URL 参数解析
 │   ├── LedScreen.js           # WebGL2 物理仿真引擎（5 个渲染 Pass + 动态状态）
 │   ├── shaders/
 │   │   ├── vertex.js
@@ -73,15 +83,15 @@ npm run preview  # 预览 dist/
 │   │   └── camera.js          # Pass 5: 拍屏 + 相机 ISP
 │   ├── driver/
 │   │   ├── dotFont.js         # 1-bit 点阵字体烘焙
-│   │   └── SceneBuffer.js     # 128×256 驱动缓冲绘制封装
+│   │   └── SceneBuffer.js     # 当前分辨率的驱动缓冲绘制封装
 │   ├── input/
 │   │   └── TouchPanel.js      # 逻辑坐标映射 + 原始触摸 + tap/doubleTap/longPress
 │   └── demo/
-│       ├── main.js            # 演示页启动、触摸接线、requestAnimationFrame 调度
-│       ├── scenes.js          # 播放页 / 纯色卡 / 驱动测试卡
-│       ├── panel.js           # 硬件参数面板
+│       ├── main.js            # 演示页启动、触摸接线、分辨率切换、requestAnimationFrame 调度
+│       ├── scenes.js          # 播放页 / 纯色卡 / 驱动测试卡（多分辨率适配）
+│       ├── panel.js           # 硬件参数面板 + 分辨率选择
 │       └── styles/            # 页面样式 + 内嵌字体的 @font-face
-├── tests/                     # Vitest 单元测试（硬件/字体/缓冲/着色器/触摸）
+├── tests/                     # Vitest 单元测试（硬件/字体/缓冲/着色器/触摸/分辨率/演示场景）
 ├── .github/workflows/ci.yml   # GitHub Actions：npm ci + test + build
 ├── docs/preview.jpg           # README 预览图
 ├── licenses/                  # 第三方字体许可证
@@ -94,25 +104,35 @@ npm run preview  # 预览 dist/
 `src/index.js` 不依赖演示页 DOM，可以直接被其他 Vite/ESM 项目引用。
 
 ```js
-import { LedScreen, SceneBuffer, DotFont, GW, GH } from './src/index.js';
+import { LedScreen, SceneBuffer, TouchPanel, DotFont } from './src/index.js';
 
 const canvas = document.querySelector('#gl');
 const led = new LedScreen(canvas, {
+  resolution: [256, 256], // 或 { width: 256, height: 256 }；省略则默认 128×256
   exposure: 0.45,
   onHardwareChange(hw) {
     console.log('hardware changed', hw);
   },
 });
 
+const { width, height } = led.getResolution();
 const font = new DotFont();
 await font.ready(); // 需先在页面中加载点阵字体 @font-face（见 fonts.css）
 
-const scene = new SceneBuffer(led.sceneData, font);
-scene.rect(0, 0, GW, GH, [10, 52, 200]);
-scene.drawText('HELLO LED', 64, 128, [255, 255, 255], '12', 'center');
+let scene = new SceneBuffer(led.sceneData, font, { width, height });
+scene.clear([10, 52, 200]);
+scene.drawText('HELLO LED', width / 2, height / 2, [255, 255, 255], '12', 'center');
+
+const touch = new TouchPanel(canvas, { width, height });
 
 led.layout(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
 led.presentScene(performance.now()); // 上传场景并触发行扫描调度
+
+// 运行时切换分辨率（宽高必须为 32 的倍数）
+led.setResolution(128, 128);
+const next = led.getResolution();
+touch.setResolution(next.width, next.height);
+scene = new SceneBuffer(led.sceneData, font, { width: next.width, height: next.height });
 
 let last = performance.now();
 function frame(now) {
@@ -137,43 +157,84 @@ led.setHardware({
 
 | 导出 | 说明 |
 | --- | --- |
-| `LedScreen` | WebGL2 物理屏引擎：`setHardware()` / `getHardware()` / `presentScene()` / `submitFrame()` / `advance()` / `maybeRender()` / `layout()` / `setExposure()` / `clearBurnIn()` / `resetHardware()` / `getState()` / `dispose()` |
-| `SceneBuffer` | 包装 128×256 RGBA 驱动缓冲：`pixel()` / `rect()` / `clear()` / `copyFrom()` / `drawBitmap()` / `drawText()` |
-| `TouchPanel` | 逻辑触摸面板：`on('touch' \| 'tap' \| 'doubleTap' \| 'longPress')` / `off()` / `inject()` / `dispose()` |
+| `LedScreen` | WebGL2 物理屏引擎：`getResolution()` / `setResolution()` / `setHardware()` / `getHardware()` / `presentScene()` / `submitFrame()` / `advance()` / `maybeRender()` / `layout()` / `setExposure()` / `clearBurnIn()` / `resetHardware()` / `getState()` / `dispose()` |
+| `SceneBuffer` | 包装当前分辨率 RGBA 驱动缓冲：`pixel()` / `rect()` / `clear()` / `copyFrom()` / `drawBitmap()` / `drawText()`（支持 `{ width, height }` 与整数缩放参数） |
+| `TouchPanel` | 逻辑触摸面板：`setResolution()` / `on('touch' \| 'tap' \| 'doubleTap' \| 'longPress')` / `off()` / `inject()` / `dispose()` |
 | `DotFont` | 浏览器端将 10px/12px 字体烘焙为 1-bit 点阵字形；`glyph()` / `textWidth()` / `ready()` |
-| `DEFAULT_HARDWARE` / `HARDWARE_SPEC` | 默认硬件参数与合法范围 |
-| `parseHardwareQuery()` / `applyHardwarePatch()` | URL 参数解析与参数钳制/类型归一化 |
-| `GW` / `GH` / `MODS` / `VIEW` / `COLORS` | 常量 |
+| `DEFAULT_HARDWARE` / `HARDWARE_SPEC` | 默认硬件参数与 128×256 合法范围 |
+| `hardwareSpecForResolution()` | 按逻辑分辨率缩放缺陷上限并返回对应 `HARDWARE_SPEC` |
+| `parseHardwareQuery()` / `applyHardwarePatch()` | URL 参数解析（含 `?res=`）与参数钳制/类型归一化 |
+| `GW` / `GH` / `MODULE_SIZE` / `MAX_MODULES` / `MODS_X` / `MODS_Y` / `MODS` | 默认分辨率与模组常量 |
+| `RESOLUTION_PRESETS` / `normalizeResolution()` / `parseResolution()` | 分辨率预设、校验与字符串解析 |
+| `VIEW` / `COLORS` | 视图枚举与演示配色 |
 | `EMIT_FRAG` 等着色器源码 | 便于二次开发或移植 |
 
 > `LedScreen` 的构造需要传入一个 `<canvas>`，且浏览器必须支持 WebGL2；`DotFont` 需要页面先加载演示字体（`src/demo/styles/fonts.css`），或自行提供相同字族名 `Led12` / `Led10` 的字体。
+
+## 多分辨率
+
+逻辑点阵的宽高必须是 **32 的整数倍**，且模组总数不超过 **128**（即最多 256×512 点阵）；不满足会抛出 `RangeError`。
+
+```js
+import { RESOLUTION_PRESETS, normalizeResolution, parseResolution } from './src/index.js';
+
+RESOLUTION_PRESETS.map((p) => p.key);
+// ['64x128', '128x128', '128x256', '256x256', '256x512']
+
+normalizeResolution(256, 256); // { width: 256, height: 256, modsX: 8, modsY: 8, mods: 64 }
+parseResolution('64×128');     // { width: 64, height: 128, modsX: 2, modsY: 4, mods: 8 }
+parseResolution('100x100');    // null（不是 32 的倍数）
+
+// 构造时指定
+const led = new LedScreen(canvas, { width: 256, height: 256 });
+
+// 运行中切换：重建缓冲/纹理，重置热场、烧屏、相机 ISP 与行扫描状态
+led.setResolution(128, 128);
+led.getResolution(); // { width: 128, height: 128, modsX: 4, modsY: 4, mods: 16 }
+```
+
+- 演示页参数面板顶部有“逻辑分辨率”下拉框，会同步更新 URL 的 `?res=`，方便刷新/分享
+- URL 示例：`?res=256x256`、`?res=256x512&view=2`；非法 `res` 会被忽略并回退到默认 128×256
+- 默认 128×256 的三个演示场景保持原有画面；更大的 1:2 分辨率（256×512）使用整数倍放大，方形/小屏使用响应式排版，64×128 使用原生小屏布局
+- `getState()` 会返回 `resolution: [width, height]` 与 `modules: [modsX, modsY]`；`modHeat` / `modSag` / `modAge` 长度等于当前模组数
 
 ## 画面输入与触摸
 
 ### 画面输入
 
-引擎只接受一种逻辑输入：**128×256 的 8-bit RGBA 帧缓冲**。
+引擎只接受一种逻辑输入：**当前逻辑分辨率（默认 128×256）的 8-bit RGBA 帧缓冲**。
 
-- 长度固定为 `128 * 256 * 4` 字节，行优先，索引 `(y * GW + x) * 4`
+- 长度固定为 `width * height * 4` 字节，行优先，索引 `(y * width + x) * 4`
 - 一个格子对应一颗 SMD 灯珠；通道范围 0~255，A 通道当前不参与发光
 - 坐标原点在左上角 `(0, 0)`
 
 三种写入方式，最终都走同一条上传/行扫描管线：
 
 ```js
+const { width, height } = led.getResolution();
+
 // 1. 直接写驱动缓冲，再提交
-const data = led.sceneData; // Uint8Array(128 * 256 * 4)
+const data = led.sceneData; // Uint8Array(width * height * 4)
 data[0] = 255; data[1] = 0; data[2] = 0; data[3] = 255;
 led.presentScene(now);
 
 // 2. 用 SceneBuffer 绘制后提交
 scene.clear([10, 52, 200]);
-scene.drawText('HELLO', 64, 128, [255, 255, 255], '12', 'center');
+scene.drawText('HELLO', width / 2, height / 2, [255, 255, 255], '12', 'center');
 led.presentScene(now);
 
 // 3. 提交外部生成的一整帧 RGBA（内部复制，长度不符会抛 RangeError）
-const frame = new Uint8Array(128 * 256 * 4);
+const frame = new Uint8Array(width * height * 4);
 led.submitFrame(frame, now);
+```
+
+切换分辨率后需要按新尺寸重建 `SceneBuffer` / 帧缓冲：
+
+```js
+led.setResolution(64, 128);
+const r = led.getResolution();
+scene = new SceneBuffer(led.sceneData, font, { width: r.width, height: r.height });
+touch.setResolution(r.width, r.height);
 ```
 
 ### 触摸 API
@@ -184,12 +245,15 @@ led.submitFrame(frame, now);
 import { TouchPanel, GW, GH } from './src/index.js';
 
 const touch = new TouchPanel(canvas, {
-  width: GW,
-  height: GH,
+  width: GW,           // 默认 128；demo 中始终使用当前逻辑分辨率
+  height: GH,          // 默认 256
   longPressMs: 520,     // 默认 520
   doubleTapMs: 340,     // 默认 340
   moveTolerance: 14,    // 默认 14（DOM 指针事件按 CSS px，inject 按逻辑像素）
 });
+
+// 分辨率切换后同步映射范围（x: 0..width-1, y: 0..height-1）
+touch.setResolution(256, 256);
 
 // 原始触摸：支持多指，每个 pointer 都会产生 down/move/up/cancel
 const off = touch.on('touch', (e) => {
@@ -251,32 +315,42 @@ URL 查询参数使用兼容原型的短别名，例如：
 
 完整别名表见 `HARDWARE_QUERY_ALIASES`（`dead/weak/stuck/blink/clusters/rows/cols/modfail/tol/seam/bloom/ghost/thermal/heattau/angle/driver/pwm/pwmfreq/scan/low/age/burn/bright/dim/camera/cam/ir/ripple/pwmmode/delay/resp/assembly/mura/glass/isp/hotage`）。
 
+分辨率使用单独的 `res` 参数（`WIDTHxHEIGHT`，支持 `x`/`X`/`×`），例如：
+
+```text
+?res=256x256&view=1&dead=12
+?res=64x128
+```
+
 ## 演示页操作
 
 - 双击画面 / `T`：切换 播放页 → 纯色测试卡 → 驱动/灰阶测试卡（画面双击由 `TouchPanel` 的 `doubleTap` 驱动）
 - `Space`：播放 / 暂停
 - `C`：切换拍屏模式
 - 长按画面 / `H`：打开/关闭硬件参数面板；`Esc` 关闭（画面长按由 `TouchPanel` 的 `longPress` 驱动）
-- `window.__led`：调试接口，保留原型的 `getState()` / `setHardware()` / `setPos()` / `setView()` / `setExposure()` / `setCamera()` / `clearBurnIn()` / `openPanel()` 等方法
+- 面板顶部“逻辑分辨率”：切换 `64×128` / `128×128` / `128×256` / `256×256` / `256×512`，同时更新 URL `?res=`
+- `window.__led`：调试接口，保留原型的 `getState()` / `setHardware()` / `setPos()` / `setView()` / `setExposure()` / `setCamera()` / `clearBurnIn()` / `openPanel()` 等方法，并新增 `getResolution()` / `setResolution('256x256')`
 
 ## 渲染管线
 
 每次渲染由 5 个 Pass 组成：
 
-1. **EMIT**（128×256，HDR）：驱动 IC 误差、PWM/BCM/打散调制、缺陷、热场与 IR 压降、老化、烧屏、响应拖尾、行串扰 → 线性发光场
-2. **PRE**（64×128）：高光阈值提取 + 降采样
-3. **BLUR**（64×128 → 8×16 共 4 级）：可分离高斯 PSF 模拟封装/盖板/镜头溢光
+1. **EMIT**（`width×height`，HDR）：驱动 IC 误差、PWM/BCM/打散调制、缺陷、热场与 IR 压降、老化、烧屏、响应拖尾、行串扰 → 线性发光场；网格尺寸通过 `uGrid`、模组列数通过 `uModCols`、模组状态通过 `uModState` 纹理传入
+2. **PRE**（`width/2 × height/2`）：高光阈值提取 + 降采样
+3. **BLUR**（`width/2 × height/2` 逐级缩小，共 4 级）：可分离高斯 PSF 模拟封装/盖板/镜头溢光
 4. **PRESENT**（输出分辨率）：SMD 三芯片几何、装配误差、Mura、模组拼缝、视角、Bloom 合成、玻璃重影、色域回转与色调映射
 5. **CAM**（可选）：拍屏模式下的 AE/AWB、滚动 PWM 条带、电源纹波、色度抽样与眩光
 
-动态状态在 CPU 侧维护（4×8 模组热场、电源负载/压降、扫频相位、烧屏缓冲、相机 ISP），只在物理事件需要时重绘（行扫描、BCM、拍屏、闪烁、热漂、纹波、拖尾等），静态画面不会持续占用 GPU。
+动态状态在 CPU 侧维护（`modsX×modsY` 模组热场、电源负载/压降、扫频相位、烧屏缓冲、相机 ISP），只在物理事件需要时重绘（行扫描、BCM、拍屏、闪烁、热漂、纹波、拖尾等），静态画面不会持续占用 GPU。
 
 ## 工程化与回归保护
 
-- `npm test`：30 个单元测试，覆盖硬件默认值/钳制/URL 参数、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制、着色器关键回归点、TouchPanel 坐标映射/多指/手势/合成输入
-- `tests/touchPanel.test.js`：验证逻辑坐标换算与边界钳制、主触点手势、移动取消、长按/双击时序、`inject()` 与 `dispose()` 清理
+- `npm test`：48 个单元测试，覆盖硬件默认值/钳制/URL 参数（含 `res`）、多分辨率常量/校验/预设、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制与缩放、演示场景多分辨率适配、着色器关键回归点与分辨率 uniform、TouchPanel 坐标映射/多指/手势/合成输入/分辨率同步
+- `tests/resolution.test.js`：验证 32 倍数校验、模组数上限、预设表与 `parseResolution()` 格式
+- `tests/demoScenes.test.js`：验证五种预设及任意合法分辨率下三个演示场景均可绘制并填满缓冲
+- `tests/touchPanel.test.js`：验证逻辑坐标换算与边界钳制、`setResolution()` 后的映射更新、主触点手势、移动取消、长按/双击时序、`inject()` 与 `dispose()` 清理
 - `tests/dotFont.test.js`：锁定 **160** 阈值，防止 Windows DirectWrite 的 93/129 灰阶边缘把点阵字变粗变糊
-- `tests/shaders.test.js`：锁定 `bcmGain()` 直接调用、不写成三元表达式，避免 Intel/ANGLE D3D11 下链接失败导致黑屏
+- `tests/shaders.test.js`：锁定 `bcmGain()` 直接调用、不写成三元表达式，避免 Intel/ANGLE D3D11 下链接失败导致黑屏；同时断言着色器不再硬编码 128×256
 - `npm run build`：Vite 生产构建；GitHub Actions 在 push/PR 时执行 `npm ci` + 测试 + 构建
 
 ## 许可证

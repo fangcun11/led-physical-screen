@@ -6,6 +6,7 @@ uniform sampler2D uB2;
 uniform sampler2D uB3;
 uniform sampler2D uB4;
 uniform vec2 uPhys;
+uniform vec2 uGrid;
 uniform float uHdrScale;
 uniform float uExposure;
 uniform float uAmbient;
@@ -19,8 +20,6 @@ uniform float uMura;
 uniform float uGlass;
 out vec4 outColor;
 
-const float GW = 128.0;
-const float GH = 256.0;
 const mat3 SRGB2LED = mat3(
   0.627452, 0.069109, 0.016398,
   0.329248, 0.919531, 0.088030,
@@ -50,7 +49,7 @@ vec3 toneMap(vec3 x){
 }
 
 void main(){
-  float cellPx = uPhys.x / GW;
+  float cellPx = uPhys.x / uGrid.x;
   vec2 gp0 = gl_FragCoord.xy / cellPx;
   vec2 mBlk = floor(gp0 / 32.0);
 
@@ -65,8 +64,8 @@ void main(){
   vec2 lr = vec2(mcr * lp.x - msr * lp.y, msr * lp.x + mcr * lp.y) / mScale;
   /* 装配缝隙由模组拼缝项负责压暗；这里把模组边缘钳在灯珠阵列内，避免出现大块基板黑边 */
   lr = clamp(lr, vec2(-15.98), vec2(15.98));
-  vec2 gp = clamp((mBlk + 0.5) * 32.0 + lr, vec2(0.0), vec2(GW - 0.001, GH - 0.001));
-  vec2 cell = clamp(floor(gp), vec2(0.0), vec2(GW - 1.0, GH - 1.0));
+  vec2 gp = clamp((mBlk + 0.5) * 32.0 + lr, vec2(0.0), vec2(uGrid.x - 0.001, uGrid.y - 0.001));
+  vec2 cell = clamp(floor(gp), vec2(0.0), vec2(uGrid.x - 1.0, uGrid.y - 1.0));
   vec2 f = fract(gp);
   ivec2 ic = ivec2(cell);
 
@@ -93,10 +92,10 @@ void main(){
   /* 行扫描 / 电容串扰：下一行余辉与左右邻列微弱耦合 */
   vec3 ghostRow = texelFetch(uEmit, ivec2(ic.x, max(ic.y - 1, 0)), 0).rgb * uHdrScale;
   vec3 ghostSide = (texelFetch(uEmit, ivec2(max(ic.x - 1, 0), ic.y), 0).rgb +
-                    texelFetch(uEmit, ivec2(min(ic.x + 1, 127), ic.y), 0).rgb) * uHdrScale * 0.5;
+                    texelFetch(uEmit, ivec2(min(ic.x + 1, int(uGrid.x) - 1), ic.y), 0).rgb) * uHdrScale * 0.5;
 
   /* 观看角度：蓝/绿/红芯片指向性不同，屏幕边缘略暗且偏暖；每个模组有微小俯仰/偏航差 */
-  vec2 ang = gp0 / vec2(GW, GH) - 0.5;
+  vec2 ang = gp0 / uGrid - 0.5;
   vec2 modTilt = (vec2(hash21(mBlk + vec2(41.3, 3.7)), hash21(mBlk + vec2(67.1, 23.3))) - 0.5) * 0.050 * uTolerance;
   vec2 angL = ang + modTilt;
   float a2 = dot(angL, angL);
@@ -183,7 +182,7 @@ void main(){
   vec3 colLed = SRGB2LED * (base + offSrgb) + emit + cup + diffuseLed + ghostLed;
 
   /* 多级 HDR Bloom：紧致光晕 → 中程 → 大范围散射 */
-  vec2 uvCell = vec2((cell.x + f.x) / GW, (cell.y + f.y) / GH);
+  vec2 uvCell = vec2((cell.x + f.x) / uGrid.x, (cell.y + f.y) / uGrid.y);
   vec3 bloom = texture(uB1, uvCell).rgb * 0.24
              + texture(uB2, uvCell).rgb * 0.17
              + texture(uB3, uvCell).rgb * 0.10
@@ -198,7 +197,7 @@ void main(){
   /* 盖板玻璃重影 + AG 防眩雾度：双层玻璃反射出偏移的次级像，粗化表面产生大角度散射 */
   float glassK = clamp(uGlass, 0.0, 2.0);
   if (glassK > 0.001) {
-    vec2 guv = (gp + vec2(0.90, 0.48) * glassK) / vec2(GW, GH);
+    vec2 guv = (gp + vec2(0.90, 0.48) * glassK) / uGrid;
     vec3 gRad = texture(uEmit, guv).rgb * uHdrScale;
     vec3 gLin = max(LED2SRGB * gRad, 0.0) * uExposure * 0.052 * glassK;
     mapped += gLin;

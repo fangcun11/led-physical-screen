@@ -1,9 +1,12 @@
 import {
-  GW, GH, MODS_X, MODS_Y, MODS,
+  GW, GH, MODULE_SIZE,
   DEFAULT_EXPOSURE, MIN_EXPOSURE, MAX_EXPOSURE,
   MAX_BACKING_WIDTH, MIN_BACKING_WIDTH,
+  normalizeResolution,
 } from './constants.js';
-import { DEFAULT_HARDWARE, applyHardwarePatch } from './hardware.js';
+import {
+  DEFAULT_HARDWARE, HARDWARE_SPEC, applyHardwarePatch, hardwareSpecForResolution,
+} from './hardware.js';
 import {
   VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, CAM_FRAG,
 } from './shaders/index.js';
@@ -15,7 +18,7 @@ function clamp8(v) {
 /**
  * Physical LED matrix simulator.
  *
- * Input: a 128×256 RGBA driver buffer (`led.sceneData`).
+ * Input: a logical-resolution RGBA driver buffer (`led.sceneData`, default 128×256).
  * Output: a WebGL2-rendered, physically-motivated LED panel:
  *   Pass 1  driver IC / PWM / BCM / defects / thermal / rail / aging / burn-in / response → linear HDR emit
  *   Pass 2  highlight prefilter + downsample
@@ -28,6 +31,12 @@ export class LedScreen {
     if (!canvas) throw new Error('LedScreen requires a canvas element');
     this.canvas = canvas;
     this.onHardwareChange = typeof options.onHardwareChange === 'function' ? options.onHardwareChange : null;
+
+    const rawRes = options.resolution || {};
+    const rawW = options.width ?? (Array.isArray(rawRes) ? rawRes[0] : rawRes.width) ?? GW;
+    const rawH = options.height ?? (Array.isArray(rawRes) ? rawRes[1] : rawRes.height) ?? GH;
+    this._applyResolutionInfo(normalizeResolution(rawW, rawH));
+    this.HARDWARE_SPEC = hardwareSpecForResolution(this.width, this.height);
 
     const gl = canvas.getContext('webgl2', {
       alpha: false,
@@ -45,40 +54,6 @@ export class LedScreen {
       ? Math.max(MIN_EXPOSURE, Math.min(MAX_EXPOSURE, initialExposure))
       : DEFAULT_EXPOSURE;
 
-    /* ---------- dynamic simulation state ---------- */
-    this.simTime = 2.0;
-    this.loadTarget = 0;
-    this.lastLoad = 0;
-    this.heatNow = 0;
-    this.railNow = 0;
-    this.modLoad = new Float32Array(MODS);
-    this.modHeat = new Float32Array(MODS);
-    this.modSag = new Float32Array(MODS);
-    this.modAge = new Float32Array(MODS);
-    this.modTmp = new Float32Array(MODS);
-    this.modStateArr = new Float32Array(MODS * 3);
-    this.renderedModHeat = new Float32Array(MODS).fill(-1);
-    this.renderedRail = -1;
-    this.lastRender = 0;
-    this.avgR = 0;
-    this.avgG = 0;
-    this.avgB = 0;
-    this.trailUntil = 0;
-    this.trailHighUntil = 0;
-    this.trailSettle = false;
-    this.forceTailSettle = false;
-    this.camIsp = { ae: 1, awb: [1, 1, 1] };
-    this.scanActive = false;
-    this.scanRevealed = false;
-    this.scanChangePhase = 0;
-    this.firstFrame = true;
-    this.burnDirty = false;
-    this.shownBuf = new Uint8Array(GW * GH * 4);
-    this.pendingBuf = new Uint8Array(GW * GH * 4);
-    this.burnBuf = new Float32Array(GW * GH * 3);
-    this.burnTexData = new Uint8Array(GW * GH * 4);
-    this.burnAccum = 0;
-    this.sceneBuf = new Uint8Array(GW * GH * 4);
     this.LIN_LUT = new Float32Array(256);
     for (let i = 0; i < 256; i++) this.LIN_LUT[i] = Math.pow(i / 255, 2.2);
 
@@ -100,25 +75,10 @@ export class LedScreen {
     /* HDR 缓冲：支持 RGBA16F 时用半浮点，否则 8-bit 线性存储并缩放 4 倍 */
     this.useHalf = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
     this.HDR_SCALE = this.useHalf ? 1.0 : 4.0;
+    this._lastLayout = null;
 
-    this.sceneTex = this._makeTex(GW, GH, gl.RGBA8, gl.UNSIGNED_BYTE, gl.NEAREST);
-    this.burnTex = this._makeTex(GW, GH, gl.RGBA8, gl.UNSIGNED_BYTE, gl.NEAREST);
-    this.emitA = this._makeTarget(GW, GH);
-    this.emitB = this._makeTarget(GW, GH);
-    this.curEmit = this.emitA;
-    this.prevEmit = this.emitB;
-    this.emitFrames = 0;
-    this.lastEmitSimTime = -1;
-
-    this.levels = [];
-    let lw = GW / 2;
-    let lh = GH / 2;
-    for (let i = 0; i < 4; i++) {
-      this.levels.push({ a: this._makeTarget(lw, lh), b: this._makeTarget(lw, lh), w: lw, h: lh });
-      lw = Math.max(2, lw / 2);
-      lh = Math.max(2, lh / 2);
-    }
-    this.viewT = null;
+    this._resetDynamicState();
+    this._createRenderResources();
 
     /* Initial burn texture (black, opaque alpha) and initial scene upload. */
     this.uploadBurn();
@@ -129,6 +89,136 @@ export class LedScreen {
     } else if (this.onHardwareChange) {
       this.onHardwareChange(this.getHardware());
     }
+  }
+
+  _applyResolutionInfo(res) {
+    this.width = res.width;
+    this.height = res.height;
+    this.modsX = res.modsX;
+    this.modsY = res.modsY;
+    this.mods = res.mods;
+    this.resolution = Object.freeze({ width: res.width, height: res.height });
+  }
+
+  getResolution() {
+    return {
+      width: this.width,
+      height: this.height,
+      modsX: this.modsX,
+      modsY: this.modsY,
+      mods: this.mods,
+    };
+  }
+
+  /**
+   * Reconfigure the logical LED matrix resolution at runtime.
+   * Rebuilds all resolution-dependent buffers/textures and resets thermal,
+   * burn-in and camera-ISP state; hardware settings within range are preserved.
+   */
+  setResolution(width, height) {
+    const res = normalizeResolution(width, height);
+    if (res.width === this.width && res.height === this.height) return this.getResolution();
+    this._applyResolutionInfo(res);
+    this.HARDWARE_SPEC = hardwareSpecForResolution(this.width, this.height);
+    applyHardwarePatch(this.HW, this.HW, this.HARDWARE_SPEC);
+    this._deleteRenderResources();
+    this._resetDynamicState();
+    this._createRenderResources();
+    this.uploadBurn();
+    this.uploadShown();
+    if (this._lastLayout) this.layout(...this._lastLayout);
+    if (this.onHardwareChange) this.onHardwareChange(this.getHardware());
+    return this.getResolution();
+  }
+
+  _resetDynamicState() {
+    /* ---------- dynamic simulation state ---------- */
+    this.simTime = 2.0;
+    this.loadTarget = 0;
+    this.lastLoad = 0;
+    this.heatNow = 0;
+    this.railNow = 0;
+    this.modLoad = new Float32Array(this.mods);
+    this.modHeat = new Float32Array(this.mods);
+    this.modSag = new Float32Array(this.mods);
+    this.modAge = new Float32Array(this.mods);
+    this.modTmp = new Float32Array(this.mods);
+    this.modStateArr = new Float32Array(this.mods * 4);
+    this.renderedModHeat = new Float32Array(this.mods).fill(-1);
+    this.renderedRail = -1;
+    this.lastRender = 0;
+    this.avgR = 0;
+    this.avgG = 0;
+    this.avgB = 0;
+    this.trailUntil = 0;
+    this.trailHighUntil = 0;
+    this.trailSettle = false;
+    this.forceTailSettle = false;
+    this.camIsp = { ae: 1, awb: [1, 1, 1] };
+    this.scanActive = false;
+    this.scanRevealed = false;
+    this.scanChangePhase = 0;
+    this.firstFrame = true;
+    this.burnDirty = false;
+    const pixels = this.width * this.height;
+    this.shownBuf = new Uint8Array(pixels * 4);
+    this.pendingBuf = new Uint8Array(pixels * 4);
+    this.burnBuf = new Float32Array(pixels * 3);
+    this.burnTexData = new Uint8Array(pixels * 4);
+    this.burnAccum = 0;
+    this.sceneBuf = new Uint8Array(pixels * 4);
+  }
+
+  _createRenderResources() {
+    const gl = this.gl;
+    const w = this.width;
+    const h = this.height;
+    this.sceneTex = this._makeTex(w, h, gl.RGBA8, gl.UNSIGNED_BYTE, gl.NEAREST);
+    this.burnTex = this._makeTex(w, h, gl.RGBA8, gl.UNSIGNED_BYTE, gl.NEAREST);
+    this.modStateTex = this._makeStateTex(this.mods);
+    this.emitA = this._makeTarget(w, h);
+    this.emitB = this._makeTarget(w, h);
+    this.curEmit = this.emitA;
+    this.prevEmit = this.emitB;
+    this.emitFrames = 0;
+    this.lastEmitSimTime = -1;
+
+    this.levels = [];
+    let lw = w / 2;
+    let lh = h / 2;
+    for (let i = 0; i < 4; i++) {
+      this.levels.push({ a: this._makeTarget(lw, lh), b: this._makeTarget(lw, lh), w: lw, h: lh });
+      lw = Math.max(2, lw / 2);
+      lh = Math.max(2, lh / 2);
+    }
+    this.viewT = null;
+  }
+
+  _deleteRenderResources() {
+    const gl = this.gl;
+    if (!gl) return;
+    for (const target of [this.emitA, this.emitB]) {
+      if (!target) continue;
+      gl.deleteFramebuffer(target.fbo);
+      gl.deleteTexture(target.tex);
+    }
+    for (const lv of this.levels || []) {
+      for (const target of [lv.a, lv.b]) {
+        gl.deleteFramebuffer(target.fbo);
+        gl.deleteTexture(target.tex);
+      }
+    }
+    if (this.viewT) {
+      gl.deleteFramebuffer(this.viewT.fbo);
+      gl.deleteTexture(this.viewT.tex);
+    }
+    for (const tex of [this.sceneTex, this.burnTex, this.modStateTex]) {
+      if (tex) gl.deleteTexture(tex);
+    }
+    this.emitA = this.emitB = null;
+    this.levels = [];
+    this.viewT = null;
+    this.sceneTex = this.burnTex = this.modStateTex = null;
   }
 
   /* ================= WebGL helpers ================= */
@@ -171,7 +261,9 @@ export class LedScreen {
     const { emit: emitP, pre: preP, down: downP, blur: blurP, present: presentP, cam: camP } = this.programs;
     this.UE = {
       scene: this._loc(emitP, 'uScene'), burn: this._loc(emitP, 'uBurn'), prev: this._loc(emitP, 'uPrevEmit'),
-      heat: this._loc(emitP, 'uHeat'), modState: this._loc(emitP, 'uModState[0]'), hdr: this._loc(emitP, 'uHdrScale'),
+      heat: this._loc(emitP, 'uHeat'), grid: this._loc(emitP, 'uGrid'),
+      modCols: this._loc(emitP, 'uModCols'), modState: this._loc(emitP, 'uModState'),
+      hdr: this._loc(emitP, 'uHdrScale'),
       defA: this._loc(emitP, 'uDefA'), defB: this._loc(emitP, 'uDefB'), tol: this._loc(emitP, 'uTol'),
       thermal: this._loc(emitP, 'uThermal'), driver: this._loc(emitP, 'uDriver'),
       pwm: this._loc(emitP, 'uPwmLevels'), pwmMode: this._loc(emitP, 'uPwmMode'),
@@ -186,6 +278,7 @@ export class LedScreen {
     this.UPR = {
       emit: this._loc(presentP, 'uEmit'), b1: this._loc(presentP, 'uB1'), b2: this._loc(presentP, 'uB2'),
       b3: this._loc(presentP, 'uB3'), b4: this._loc(presentP, 'uB4'), phys: this._loc(presentP, 'uPhys'),
+      grid: this._loc(presentP, 'uGrid'),
       hdr: this._loc(presentP, 'uHdrScale'), exp: this._loc(presentP, 'uExposure'), amb: this._loc(presentP, 'uAmbient'),
       bloom: this._loc(presentP, 'uBloom'), ghost: this._loc(presentP, 'uGhost'), seam: this._loc(presentP, 'uSeam'),
       view: this._loc(presentP, 'uViewAngle'), tol: this._loc(presentP, 'uTolerance'),
@@ -202,6 +295,7 @@ export class LedScreen {
   _makeTex(w, h, internal, type, filter) {
     const gl = this.gl;
     const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -209,6 +303,24 @@ export class LedScreen {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
     gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, gl.RGBA, type, null);
     return tex;
+  }
+
+  _makeStateTex(mods) {
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    this.bindTex(3, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, mods, 1, 0, gl.RGBA, gl.FLOAT, null);
+    return tex;
+  }
+
+  _uploadModState() {
+    if (!this.gl || !this.modStateTex) return;
+    this.bindTex(3, this.modStateTex);
+    this.gl.texSubImage2D(this.gl.TEXTURE_2D, 0, 0, 0, this.mods, 1, this.gl.RGBA, this.gl.FLOAT, this.modStateArr);
   }
 
   _makeTarget(w, h) {
@@ -248,7 +360,7 @@ export class LedScreen {
   }
 
   setHardware(patch) {
-    const flags = applyHardwarePatch(this.HW, patch);
+    const flags = applyHardwarePatch(this.HW, patch, this.HARDWARE_SPEC);
     if (flags.camToggled) {
       this.camIsp.ae = 1;
       this.camIsp.awb[0] = 1;
@@ -313,33 +425,38 @@ export class LedScreen {
     }
 
     this.computePowerSag();
+    this._uploadModState();
 
     /* Pass 1: 驱动 IC → 灰阶调制 / 缺陷 / 二维热场 / 电源 / 老化 / 残影 / 响应拖尾 → HDR 发光场 */
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.curEmit.fbo);
-    gl.viewport(0, 0, GW, GH);
+    gl.viewport(0, 0, this.width, this.height);
     gl.useProgram(emitP);
     this.bindTex(0, this.sceneTex);
     this.bindTex(1, this.burnTex);
     this.bindTex(2, this.prevEmit.tex);
+    this.bindTex(3, this.modStateTex);
     gl.uniform1i(UE.scene, 0);
     gl.uniform1i(UE.burn, 1);
     gl.uniform1i(UE.prev, 2);
+    gl.uniform1i(UE.modState, 3);
+    gl.uniform2f(UE.grid, this.width, this.height);
+    gl.uniform1i(UE.modCols, this.modsX);
     gl.uniform2f(UE.heat, Math.max(0, Math.min(1.2, this.heatNow)), Math.max(0, Math.min(1.2, this.railNow)));
-    gl.uniform3fv(UE.modState, this.modStateArr);
     gl.uniform1f(UE.hdr, this.HDR_SCALE);
+    const subpixels = 3 * this.width * this.height;
     gl.uniform4f(
       UE.defA,
-      HW.deadPixels / (3 * GW * GH),
-      HW.weakPixels / (3 * GW * GH),
-      HW.stuckPixels / (3 * GW * GH),
-      HW.blinkPixels / (3 * GW * GH),
+      HW.deadPixels / subpixels,
+      HW.weakPixels / subpixels,
+      HW.stuckPixels / subpixels,
+      HW.blinkPixels / subpixels,
     );
     gl.uniform4f(
       UE.defB,
-      HW.deadRows / GH,
-      HW.deadCols / GW,
-      HW.moduleFail / 32,
-      HW.deadClusters / 32,
+      HW.deadRows / this.height,
+      HW.deadCols / this.width,
+      HW.moduleFail / this.mods,
+      HW.deadClusters / this.mods,
     );
     gl.uniform2f(UE.tol, HW.tolerance, HW.lowDrive);
     gl.uniform1f(UE.thermal, HW.thermal);
@@ -357,7 +474,7 @@ export class LedScreen {
     gl.uniform1f(UE.dt, dtEmit);
     this.drawFS();
 
-    /* Pass 2: 高光阈值 + 降采样 64×128 */
+    /* Pass 2: 高光阈值 + 降采样 width/2 × height/2 */
     gl.bindFramebuffer(gl.FRAMEBUFFER, levels[0].a.fbo);
     gl.viewport(0, 0, levels[0].w, levels[0].h);
     gl.useProgram(preP);
@@ -413,6 +530,7 @@ export class LedScreen {
     gl.uniform1i(UPR.b3, 3);
     gl.uniform1i(UPR.b4, 4);
     gl.uniform2f(UPR.phys, canvas.width, canvas.height);
+    gl.uniform2f(UPR.grid, this.width, this.height);
     gl.uniform1f(UPR.hdr, this.HDR_SCALE);
     gl.uniform1f(UPR.exp, this.exposure);
     gl.uniform1f(UPR.amb, 0.55);
@@ -459,12 +577,13 @@ export class LedScreen {
   uploadShown() {
     const gl = this.gl;
     this.bindTex(0, this.sceneTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, GW, GH, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.shownBuf);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.width, this.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.shownBuf);
   }
 
   uploadBurn() {
     const gl = this.gl;
-    for (let i = 0; i < GW * GH; i++) {
+    const pixels = this.width * this.height;
+    for (let i = 0; i < pixels; i++) {
       const k = i * 3;
       const j = i * 4;
       this.burnTexData[j] = clamp8(this.burnBuf[k] * 255);
@@ -473,7 +592,7 @@ export class LedScreen {
       this.burnTexData[j + 3] = 255;
     }
     this.bindTex(1, this.burnTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, GW, GH, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.burnTexData);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.width, this.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.burnTexData);
     this.bindTex(0, this.sceneTex);
   }
 
@@ -510,7 +629,8 @@ export class LedScreen {
   clearBurnIn() {
     this.burnBuf.fill(0);
     this.burnTexData.fill(0);
-    for (let i = 0; i < GW * GH; i++) this.burnTexData[i * 4 + 3] = 255;
+    const pixels = this.width * this.height;
+    for (let i = 0; i < pixels; i++) this.burnTexData[i * 4 + 3] = 255;
     this.burnAccum = 0;
     this.burnDirty = false;
     this.modAge.fill(0);
@@ -546,12 +666,14 @@ export class LedScreen {
     const delta = curPhase - this.scanChangePhase;
     if (delta <= 0) return false;
     const skewRows = Math.max(0, Math.min(2, this.HW.driverDelay)) * 3.0;
+    const w = this.width;
+    const h = this.height;
     let changed = false;
-    for (let y = 0; y < GH; y++) {
-      const rowBase = y * GW * 4;
-      const yFrac = y / GH;
-      for (let x = 0; x < GW; x++) {
-        const pos = yFrac - (skewRows * x) / (GW * GH);
+    for (let y = 0; y < h; y++) {
+      const rowBase = y * w * 4;
+      const yFrac = y / h;
+      for (let x = 0; x < w; x++) {
+        const pos = yFrac - (skewRows * x) / (w * h);
         let d = (pos - this.scanChangePhase) % 1;
         if (d < 0) d += 1;
         if (d <= delta) {
@@ -600,29 +722,32 @@ export class LedScreen {
     const aHeat = 1 - Math.exp(-dt / tauH);
     const aDiff = 1 - Math.exp(-dt / Math.max(0.08, tauH * 0.16));
     /* 每个 32×32 模组各自的发热 RC */
-    for (let i = 0; i < MODS; i++) {
+    const mods = this.mods;
+    const modsX = this.modsX;
+    const modsY = this.modsY;
+    for (let i = 0; i < mods; i++) {
       const target = Math.max(0, Math.min(1.2, this.modLoad[i] * kTherm));
       this.modHeat[i] += (target - this.modHeat[i]) * aHeat;
     }
     /* 二维热扩散：四邻域耦合 + 边缘模组额外散热 */
     this.modTmp.set(this.modHeat);
-    for (let by = 0; by < MODS_Y; by++) {
-      for (let bx = 0; bx < MODS_X; bx++) {
-        const i = by * MODS_X + bx;
+    for (let by = 0; by < modsY; by++) {
+      for (let bx = 0; bx < modsX; bx++) {
+        const i = by * modsX + bx;
         let sum = 0;
         let n = 0;
         if (bx > 0) { sum += this.modTmp[i - 1]; n++; }
-        if (bx < MODS_X - 1) { sum += this.modTmp[i + 1]; n++; }
-        if (by > 0) { sum += this.modTmp[i - MODS_X]; n++; }
-        if (by < MODS_Y - 1) { sum += this.modTmp[i + MODS_X]; n++; }
+        if (bx < modsX - 1) { sum += this.modTmp[i + 1]; n++; }
+        if (by > 0) { sum += this.modTmp[i - modsX]; n++; }
+        if (by < modsY - 1) { sum += this.modTmp[i + modsX]; n++; }
         const avgN = n ? sum / n : this.modTmp[i];
         let nh = this.modTmp[i] + (avgN - this.modTmp[i]) * aDiff;
-        if (bx === 0 || bx === MODS_X - 1 || by === 0 || by === MODS_Y - 1) nh -= nh * aDiff * 0.015;
+        if (bx === 0 || bx === modsX - 1 || by === 0 || by === modsY - 1) nh -= nh * aDiff * 0.015;
         this.modHeat[i] = Math.max(0, Math.min(1.3, nh));
       }
     }
     /* 热点加速老化：热区模组累积更多小时数（默认关闭加速；开启后用于演示热点处偏暖变暗） */
-    for (let i = 0; i < MODS; i++) {
+    for (let i = 0; i < mods; i++) {
       const nt = this.modHeat[i] / 1.2 + 0.18 * Math.min(1.2, this.railNow);
       if (this.HW.hotAge > 0.001 && nt > 0.03) {
         this.modAge[i] = Math.min(2.0e6, this.modAge[i] + dt * 110 * this.HW.hotAge * Math.pow(nt, 1.4) * kTherm);
@@ -632,8 +757,8 @@ export class LedScreen {
     this.railNow += (this.loadTarget - this.railNow) * (1 - Math.exp(-dt / 0.14));
     if (this.railNow < 0) this.railNow = 0;
     let hs = 0;
-    for (let i = 0; i < MODS; i++) hs += this.modHeat[i];
-    this.heatNow = hs / MODS;
+    for (let i = 0; i < mods; i++) hs += this.modHeat[i];
+    this.heatNow = hs / mods;
   }
 
   updateCamIsp(dt) {
@@ -660,7 +785,8 @@ export class LedScreen {
     this.burnAccum = 0;
     const rate = 0.055 * this.HW.burnIn * step;
     let changed = false;
-    for (let i = 0; i < GW * GH; i++) {
+    const pixels = this.width * this.height;
+    for (let i = 0; i < pixels; i++) {
       const j = i * 4;
       const k = i * 3;
       const r = this.LIN_LUT[this.sceneBuf[j]] * rate;
@@ -677,7 +803,7 @@ export class LedScreen {
     }
   }
 
-  /* 场景线性亮度 / 颜色统计：全局平均 + 每 32×32 模组负载（底部模组编号 0..31） */
+  /* 场景线性亮度 / 颜色统计：全局平均 + 每 32×32 模组负载（底部模组编号 0..mods-1） */
   computeLoad() {
     this.modLoad.fill(0);
     let sum = 0;
@@ -685,11 +811,15 @@ export class LedScreen {
     let sg = 0;
     let sb = 0;
     const data = this.sceneBuf;
-    for (let y = 0; y < GH; y++) {
-      const by = MODS_Y - 1 - (y >> 5);
-      const mRow = by * MODS_X;
-      const rowBase = y * GW;
-      for (let x = 0; x < GW; x++) {
+    const w = this.width;
+    const h = this.height;
+    const modsX = this.modsX;
+    const modsY = this.modsY;
+    for (let y = 0; y < h; y++) {
+      const by = modsY - 1 - Math.floor(y / MODULE_SIZE);
+      const mRow = by * modsX;
+      const rowBase = y * w;
+      for (let x = 0; x < w; x++) {
         const j = (rowBase + x) * 4;
         const r = this.LIN_LUT[data[j]];
         const g = this.LIN_LUT[data[j + 1]];
@@ -699,14 +829,14 @@ export class LedScreen {
         sr += r;
         sg += g;
         sb += b;
-        this.modLoad[mRow + (x >> 5)] += l;
+        this.modLoad[mRow + Math.floor(x / MODULE_SIZE)] += l;
       }
     }
-    const n = GW * GH;
+    const n = w * h;
     this.avgR = sr / n;
     this.avgG = sg / n;
     this.avgB = sb / n;
-    for (let i = 0; i < MODS; i++) {
+    for (let i = 0; i < this.mods; i++) {
       this.modLoad[i] = Math.max(0, Math.min(1.2, (this.modLoad[i] / 1024) * 2.2));
     }
     return Math.max(0, Math.min(1.2, (sum / n) * 2.2));
@@ -714,23 +844,28 @@ export class LedScreen {
 
   /* 供电分配网络：顶部汇流排进线；列向电流叠加 + 横向母线电阻 → 每模组 IR 压降，写入 modSag / modStateArr */
   computePowerSag() {
-    const colTotal = [0, 0, 0, 0];
-    for (let by = 0; by < MODS_Y; by++) {
-      for (let bx = 0; bx < MODS_X; bx++) colTotal[bx] += this.modLoad[by * MODS_X + bx];
+    const modsX = this.modsX;
+    const modsY = this.modsY;
+    const colTotal = new Float32Array(modsX);
+    for (let by = 0; by < modsY; by++) {
+      for (let bx = 0; bx < modsX; bx++) colTotal[bx] += this.modLoad[by * modsX + bx];
     }
-    for (let bx = 0; bx < MODS_X; bx++) {
-      const dist = bx < 2 ? (1.5 - bx) : (bx - 1.5);
+    const centerX = (modsX - 1) / 2;
+    for (let bx = 0; bx < modsX; bx++) {
+      const dist = Math.abs(bx - centerX);
       let above = 0;
-      for (let by = MODS_Y - 1; by >= 0; by--) {
-        const i = by * MODS_X + bx;
+      for (let by = modsY - 1; by >= 0; by--) {
+        const i = by * modsX + bx;
         const own = this.modLoad[i];
         const vert = 0.07 * (above + 0.5 * own) * (1 + 0.15 * this.modHeat[i]);
         const horiz = 0.09 * colTotal[bx] * dist;
         this.modSag[i] = Math.max(0, Math.min(2.4, vert + horiz));
         above += own;
-        this.modStateArr[i * 3] = Math.max(0, Math.min(1.3, this.modHeat[i]));
-        this.modStateArr[i * 3 + 1] = this.modSag[i];
-        this.modStateArr[i * 3 + 2] = this.modAge[i];
+        const k = i * 4;
+        this.modStateArr[k] = Math.max(0, Math.min(1.3, this.modHeat[i]));
+        this.modStateArr[k + 1] = this.modSag[i];
+        this.modStateArr[k + 2] = this.modAge[i];
+        this.modStateArr[k + 3] = 1;
       }
     }
   }
@@ -756,13 +891,13 @@ export class LedScreen {
   }
 
   /**
-   * External frame input: copy a 128×256 RGBA buffer into the driver buffer and
+   * External frame input: copy a WIDTH×HEIGHT RGBA buffer into the driver buffer and
    * present it through the normal row-scan / upload path.
    */
   submitFrame(rgba, now = performance.now()) {
-    const expected = GW * GH * 4;
+    const expected = this.width * this.height * 4;
     if (!rgba || typeof rgba.length !== 'number' || rgba.length !== expected) {
-      throw new RangeError(`submitFrame expects ${expected} RGBA bytes (${GW}×${GH}×4)`);
+      throw new RangeError(`submitFrame expects ${expected} RGBA bytes (${this.width}×${this.height}×4)`);
     }
     if (rgba !== this.sceneBuf) this.sceneBuf.set(rgba);
     return this.presentScene(now);
@@ -779,7 +914,7 @@ export class LedScreen {
 
   maxThermalDiff() {
     let d = 0;
-    for (let i = 0; i < MODS; i++) {
+    for (let i = 0; i < this.mods; i++) {
       const x = Math.abs(this.modHeat[i] - this.renderedModHeat[i]);
       if (x > d) d = x;
     }
@@ -835,20 +970,22 @@ export class LedScreen {
     return false;
   }
 
-  /** Fit the 1:2 canvas into a viewport and resize the backing store like the prototype. */
+  /** Fit the logical panel aspect ratio into a viewport and resize the backing store. */
   layout(viewportW = window.innerWidth, viewportH = window.innerHeight, dpr = window.devicePixelRatio || 1) {
     const canvas = this.canvas;
-    const fit = Math.min(viewportW / GW, viewportH / GH);
-    const cssW = Math.max(GW, Math.floor(GW * fit));
-    const cssH = cssW * 2;
+    this._lastLayout = [viewportW, viewportH, dpr];
+    const aspect = this.width / this.height;
+    const fit = Math.min(viewportW / this.width, viewportH / this.height);
+    const cssW = Math.max(this.width, Math.floor(this.width * fit));
+    const cssH = Math.max(this.height, Math.round(cssW / aspect));
     canvas.style.width = cssW + 'px';
     canvas.style.height = cssH + 'px';
     const dprClamped = Math.min(dpr || 1, 3.5);
     let bw = Math.max(MIN_BACKING_WIDTH, Math.round(cssW * dprClamped));
-    let bh = bw * 2;
+    let bh = Math.max(1, Math.round(bw / aspect));
     if (bw > MAX_BACKING_WIDTH) {
       bw = MAX_BACKING_WIDTH;
-      bh = MAX_BACKING_WIDTH * 2;
+      bh = Math.max(1, Math.round(bw / aspect));
     }
     if (canvas.width !== bw || canvas.height !== bh) {
       canvas.width = bw;
@@ -870,7 +1007,9 @@ export class LedScreen {
       halfFloat: this.useHalf,
       hdrScale: this.HDR_SCALE,
       size: [canvas.width, canvas.height],
-      cellPx: canvas.width / GW,
+      resolution: [this.width, this.height],
+      modules: [this.modsX, this.modsY],
+      cellPx: canvas.width / this.width,
       modHeat: Array.from(this.modHeat, (v) => +v.toFixed(4)),
       modSag: Array.from(this.modSag, (v) => +v.toFixed(3)),
       modAge: Array.from(this.modAge, (v) => Math.round(v)),
@@ -885,23 +1024,8 @@ export class LedScreen {
   dispose() {
     const gl = this.gl;
     if (!gl) return;
+    this._deleteRenderResources();
     for (const program of Object.values(this.programs)) gl.deleteProgram(program);
-    for (const target of [this.emitA, this.emitB]) {
-      gl.deleteFramebuffer(target.fbo);
-      gl.deleteTexture(target.tex);
-    }
-    for (const lv of this.levels) {
-      for (const target of [lv.a, lv.b]) {
-        gl.deleteFramebuffer(target.fbo);
-        gl.deleteTexture(target.tex);
-      }
-    }
-    if (this.viewT) {
-      gl.deleteFramebuffer(this.viewT.fbo);
-      gl.deleteTexture(this.viewT.tex);
-    }
-    gl.deleteTexture(this.sceneTex);
-    gl.deleteTexture(this.burnTex);
     gl.deleteVertexArray(this.vao);
     this.gl = null;
   }

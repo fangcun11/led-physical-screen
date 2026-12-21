@@ -56,4 +56,38 @@ describe('SceneBuffer', () => {
     expect(buf.data[(11 * GW + 14) * 4]).toBe(0);
     expect(buf.data[(11 * GW + 14) * 4 + 1]).toBe(255);
   });
+
+  it('supports custom logical dimensions and validates buffer length', () => {
+    const buf = new SceneBuffer(null, null, { width: 64, height: 128 });
+    expect(buf.width).toBe(64);
+    expect(buf.height).toBe(128);
+    expect(buf.data.length).toBe(64 * 128 * 4);
+    buf.pixel(63, 127, [1, 2, 3]);
+    expect(buf.data[(127 * 64 + 63) * 4]).toBe(1);
+    buf.pixel(64, 127, [9, 9, 9]);
+    buf.pixel(63, 128, [9, 9, 9]);
+    expect(buf.data[(127 * 64 + 63) * 4]).toBe(1);
+    expect(buf.data[(127 * 64 + 63) * 4 + 1]).toBe(2);
+    expect(() => new SceneBuffer(new Uint8Array(10), null, { width: 64, height: 128 })).toThrow(RangeError);
+    const wrapped = new Uint8Array(64 * 128 * 4);
+    expect(new SceneBuffer(wrapped, null, { width: 64, height: 128 }).data).toBe(wrapped);
+  });
+
+  it('scales bitmaps and dot text by an integer factor', () => {
+    const buf = new SceneBuffer(null, fakeFont, { width: 64, height: 64 });
+    buf.drawBitmap(['#.', '.#'], 4, 5, [255, 0, 0], 2);
+    expect(buf.data[(5 * 64 + 4) * 4]).toBe(255);
+    expect(buf.data[(6 * 64 + 5) * 4]).toBe(255);
+    expect(buf.data[(7 * 64 + 6) * 4]).toBe(255);
+    expect(buf.data[(5 * 64 + 6) * 4]).toBe(0);
+    expect(buf.data[(7 * 64 + 4) * 4]).toBe(0);
+
+    expect(buf.drawText('AB', 10, 30, [0, 255, 0], '12', 'left', 2)).toBe(12);
+    // total 12 wide, top = 30 - 9*2 = 12; first glyph scaled 3×2 → 6×4 px
+    expect(buf.data[(12 * 64 + 10) * 4 + 1]).toBe(255);
+    expect(buf.data[(15 * 64 + 15) * 4 + 1]).toBe(255);
+    // second glyph starts at 10 + 6 = 16; its last lit bit sits at local (2,1)
+    expect(buf.data[(14 * 64 + 20) * 4 + 1]).toBe(255);
+    expect(buf.data[(15 * 64 + 16) * 4 + 1]).toBe(0);
+  });
 });

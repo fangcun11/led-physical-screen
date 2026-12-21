@@ -4,13 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#000000">
-<title>LED 物理屏样张 · 128×256</title>
+<title>LED 物理屏样张 · 多分辨率</title>
 </head>
 <body>
 <canvas id="gl"></canvas>
 <div id="hwPanel" aria-hidden="true">
   <div class="hw-head"><span class="hw-title">硬件仿真参数</span><button id="hwClose" type="button">关闭</button></div>
   <div class="hw-tabs" id="hwTabs"><button type="button" data-tab="drive" class="on">驱动</button><button type="button" data-tab="fault">缺陷</button><button type="button" data-tab="optics">光学 / 拍屏</button></div>
+  <div class="hw-res"><label class="hw-row"><span class="hw-label">逻辑分辨率</span><select id="hwRes"></select><span class="hw-val" id="hwResInfo"></span></label></div>
   <div class="hw-body" id="hwBody"></div>
   <div class="hw-foot"><div class="hw-btns"><button id="hwReset" type="button">恢复默认</button><button id="hwClear" type="button">清残影/老化</button></div><span class="hw-hint">长按画面 / H 开关</span></div>
 </div>

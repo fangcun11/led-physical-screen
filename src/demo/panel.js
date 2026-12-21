@@ -2,6 +2,8 @@
  * Hardware parameter drawer for the demo page.
  * Kept separate from the engine so LedScreen has no DOM/UI dependency.
  */
+import { RESOLUTION_PRESETS } from '../constants.js';
+
 export const HW_TABS = [
   ['drive', '驱动'],
   ['fault', '缺陷'],
@@ -83,15 +85,47 @@ export function formatHardwareValue(f, v) {
   }
 }
 
-export function initHardwarePanel(led) {
+export function initHardwarePanel(led, options = {}) {
   const hwPanel = document.getElementById('hwPanel');
   const hwBody = document.getElementById('hwBody');
   const hwTabs = document.getElementById('hwTabs');
+  const hwRes = document.getElementById('hwRes');
+  const hwResInfo = document.getElementById('hwResInfo');
   if (!hwPanel || !hwBody || !hwTabs) throw new Error('Hardware panel markup is missing');
 
   let activeTab = 'drive';
   let renderedTab = '';
   let panelOpen = false;
+
+  function syncResolution() {
+    if (!hwRes) return;
+    const res = led.getResolution();
+    const key = res.width + 'x' + res.height;
+    const has = Array.from(hwRes.options).some((o) => o.value === key);
+    if (!has) {
+      const opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = res.width + '×' + res.height;
+      hwRes.appendChild(opt);
+    }
+    if (document.activeElement !== hwRes) hwRes.value = key;
+    if (hwResInfo) hwResInfo.textContent = res.modsX + '×' + res.modsY + ' · ' + res.mods;
+  }
+
+  if (hwRes) {
+    hwRes.innerHTML = RESOLUTION_PRESETS
+      .map((p) => `<option value="${p.key}">${p.label}</option>`)
+      .join('');
+    hwRes.addEventListener('change', () => {
+      const [w, h] = hwRes.value.split('x').map(Number);
+      if (typeof options.onResolutionChange === 'function') {
+        options.onResolutionChange(w, h);
+      } else {
+        led.setResolution(w, h);
+      }
+      syncResolution();
+    });
+  }
 
   function renderTab() {
     if (renderedTab === activeTab) return;
@@ -102,6 +136,7 @@ export function initHardwarePanel(led) {
 
   function sync() {
     if (renderedTab !== activeTab) renderTab();
+    syncResolution();
     const hw = led.getHardware();
     for (const f of HW_FIELDS) {
       if (f.tab !== activeTab) continue;

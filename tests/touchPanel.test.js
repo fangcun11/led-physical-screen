@@ -274,4 +274,18 @@ describe('TouchPanel', () => {
     expect(() => panel.on('tap', null)).toThrow(/must be a function/);
     expect(() => panel.inject('hover', 1, 1)).toThrow(/Unknown touch type/);
   });
+
+  it('setResolution updates logical mapping for a new resolution', () => {
+    const { target, panel } = createPanel({ left: 0, top: 0, width: 200, height: 200 });
+    const raw = [];
+    panel.on('touch', (e) => raw.push(e));
+    expect(panel.setResolution(256, 256)).toEqual({ width: 256, height: 256 });
+    target.dispatch('pointerdown', { clientX: 100, clientY: 50, pointerId: 3 });
+    target.dispatch('pointerup', { clientX: 100, clientY: 50, pointerId: 3 });
+    expect(raw[0]).toMatchObject({ type: 'down', x: 128, y: 64 });
+    expect(raw[1]).toMatchObject({ type: 'up', x: 128, y: 64 });
+    expect(panel.setResolution(64, 128)).toEqual({ width: 64, height: 128 });
+    target.dispatch('pointerdown', { clientX: 100, clientY: 50, pointerId: 4 });
+    expect(raw[2]).toMatchObject({ type: 'down', x: 32, y: 32 });
+  });
 });

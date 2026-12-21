@@ -4,6 +4,7 @@ import {
   HARDWARE_SPEC,
   clampHardwareValue,
   applyHardwarePatch,
+  hardwareSpecForResolution,
   parseHardwareQuery,
 } from '../src/hardware.js';
 
@@ -95,6 +96,42 @@ describe('parseHardwareQuery', () => {
     expect(parseHardwareQuery('?view=-1&exposure=0.01').view).toBe(2);
     expect(parseHardwareQuery('?exposure=0.01').exposure).toBe(0.05);
     expect(parseHardwareQuery('?dead=oops&view=nope').patch).toEqual({});
-    expect(parseHardwareQuery('')).toEqual({ patch: {}, view: null, exposure: null });
+    expect(parseHardwareQuery('')).toEqual({ patch: {}, view: null, exposure: null, resolution: null });
+  });
+
+  it('parses ?res= into a validated resolution and ignores invalid values', () => {
+    expect(parseHardwareQuery('?res=256x256').resolution).toMatchObject({ width: 256, height: 256, modsX: 8, modsY: 8, mods: 64 });
+    expect(parseHardwareQuery('?res=64×128').resolution).toMatchObject({ width: 64, height: 128, mods: 8 });
+    expect(parseHardwareQuery('?res=100x100').resolution).toBeNull();
+    expect(parseHardwareQuery('?res=128x4096').resolution).toBeNull();
+    expect(parseHardwareQuery('').resolution).toBeNull();
+  });
+});
+
+describe('hardwareSpecForResolution', () => {
+  it('returns the default spec for 128×256', () => {
+    expect(hardwareSpecForResolution(128, 256)).toBe(HARDWARE_SPEC);
+  });
+
+  it('scales defect limits with area, modules, rows and columns', () => {
+    const small = hardwareSpecForResolution(64, 128);
+    expect(small.deadPixels[1]).toBe(96);
+    expect(small.deadClusters[1]).toBe(3);
+    expect(small.deadRows[1]).toBe(2);
+    expect(small.deadCols[1]).toBe(2);
+    expect(small.moduleFail[1]).toBe(1);
+    const large = hardwareSpecForResolution(256, 512);
+    expect(large.deadPixels[1]).toBe(1536);
+    expect(large.deadClusters[1]).toBe(48);
+    expect(large.deadRows[1]).toBe(8);
+    expect(large.deadCols[1]).toBe(8);
+    expect(large.moduleFail[1]).toBe(16);
+  });
+
+  it('can clamp existing hardware values against a scaled spec', () => {
+    const hw = { ...DEFAULT_HARDWARE, deadPixels: 384, tolerance: 1.5 };
+    applyHardwarePatch(hw, hw, hardwareSpecForResolution(64, 128));
+    expect(hw.deadPixels).toBe(96);
+    expect(hw.tolerance).toBe(1.5);
   });
 });

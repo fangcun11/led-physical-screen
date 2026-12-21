@@ -4,7 +4,9 @@ uniform sampler2D uScene;
 uniform sampler2D uBurn;
 uniform sampler2D uPrevEmit;
 uniform vec2 uHeat;       // x: 全屏平均热, y: 电源轨瞬态（快）
-uniform vec3 uModState[32]; // 4×8 模组：x 局部温度, y 供电 IR 压降, z 热点动态老化小时
+uniform vec2 uGrid;       // 逻辑点阵宽高
+uniform int uModCols;     // 模组列数
+uniform sampler2D uModState; // 模组状态纹理：x 局部温度, y 供电 IR 压降, z 热点动态老化小时
 uniform float uHdrScale;
 uniform vec4 uDefA;       // x: 坏点, y: 弱灯, z: 常亮, w: 闪烁（子像素阈值）
 uniform vec4 uDefB;       // x: 整行, y: 整列, z: 失效模组, w: 坏点簇（阈值）
@@ -54,7 +56,7 @@ float bcmGain(float code, float levels, float tt){
 
 void main(){
   ivec2 ip = ivec2(gl_FragCoord.xy);
-  ivec2 scIp = ivec2(ip.x, 255 - ip.y);
+  ivec2 scIp = ivec2(ip.x, int(uGrid.y) - 1 - ip.y);
   vec3 sc = texelFetch(uScene, scIp, 0).rgb;
   vec3 lin = pow(max(sc, 0.0), vec3(2.2));
   vec2 fip = vec2(float(ip.x), float(ip.y));
@@ -76,7 +78,7 @@ void main(){
   } else if (uPwmMode < 1.5) {
     vec3 gc = floor(d * levels + 0.5);
     vec3 gq = gc / levels;
-    float tt = uTime * 57.0 + (1.0 - fip.y / 256.0) * 0.14;
+    float tt = uTime * 57.0 + (1.0 - fip.y / uGrid.y) * 0.14;
     /* 函数内部已处理 code<0.5；避免三元表达式内调用带循环的函数，部分 ANGLE/D3D11 驱动会在此链接失败。 */
     vec3 bGain = vec3(
       bcmGain(gc.r, levels, tt),
@@ -201,7 +203,8 @@ void main(){
   d *= vec3(deadR * weakR * gateR, deadG * weakG * gateG, deadB * weakB * gateB) * lineOk;
 
   /* 8) 二维模组热场 + 电源分配：局部温升色偏 / 压降 / IR 梯度 / 纹波 */
-  vec3 ms = uModState[int(mIdx.y) * 4 + int(mIdx.x)];
+  int modIndex = int(mIdx.y) * uModCols + int(mIdx.x);
+  vec3 ms = texelFetch(uModState, ivec2(modIndex, 0), 0).xyz;
   float thK = uThermal;
   float hSlow = ms.x;
   float hFast = uHeat.y;
@@ -214,7 +217,7 @@ void main(){
   vec3 irTint = vec3(1.0, 1.0 - 0.028 * s, 1.0 - 0.055 * s);
 
   float ripFreq = 0.65 + 0.9 * clamp(uHeat.y, 0.0, 1.0);
-  float rip = 1.0 + 0.012 * uRipple * sin(6.28318 * (uTime * ripFreq + fip.y / 256.0 * 1.15));
+  float rip = 1.0 + 0.012 * uRipple * sin(6.28318 * (uTime * ripFreq + fip.y / uGrid.y * 1.15));
 
   /* 9) 老化：基础老化 × 局部温度权重 + 热点动态累积；蓝光衰减最快 */
   float localAge = uAge * (0.72 + 0.50 * hSlow) + ms.z;
