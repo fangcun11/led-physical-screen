@@ -49,6 +49,18 @@ Demo 场景（`demo/main.tscn`）右侧是控制面板，左侧是 `LedVirtualCa
 
 ![Godot camera preview](../docs/godot-camera.png)
 
+## 导出 Web 版
+
+仓库自带 `export_presets.cfg`（`Web` 预设：单线程、无 GDExtension，使用 `web_nothreads_release.zip` 模板，不要求 COOP/COEP 跨源隔离响应头）。在 Godot 4.8 已安装 export templates 的环境中：
+
+```bash
+cd godot
+godot --headless --export-release "Web" build/web/index.html
+# 产物在 godot/build/web/：index.html / index.js / index.wasm / index.pck 等
+```
+
+导出目录是一组静态文件，需要整目录部署（不能只传 `index.html`）。已在 Chromium 的 WebGL2（GL Compatibility）下验证：默认场景、Camera capture、Daylight、Cover glass 开关均可交互，无控制台报错。
+
 ## 接入你自己的 Godot 项目
 
 把 `godot/addons/led_physical_screen/` 整个目录复制到目标项目的 `addons/` 下（或在项目设置中启用 `res://addons/led_physical_screen/plugin.cfg`）。三个全局类可直接使用：

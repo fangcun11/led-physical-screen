@@ -69,7 +69,7 @@ func _build_ui() -> void:
 	panel.add_child(title)
 
 	var subtitle := Label.new()
-	subtitle.text = "Godot 4 port · CanvasItem → SubViewport\n→ LED panel → cover glass"
+	subtitle.text = "Godot 4 port · CanvasItem -> SubViewport\n-> LED panel -> cover glass"
 	subtitle.add_theme_font_size_override("font_size", 12)
 	subtitle.add_theme_color_override("font_color", Color("#8ea7d6"))
 	panel.add_child(subtitle)
@@ -237,7 +237,7 @@ func _draw_canvas(canvas: Control) -> void:
 	var title_size := int(round(13.0 * sy))
 	canvas.draw_string(font, Vector2(0.0, 154.0 * sy), "VIRTUAL CANVAS", HORIZONTAL_ALIGNMENT_CENTER, w, title_size, Color.WHITE)
 	var sub_size := int(round(7.0 * sy))
-	canvas.draw_string(font, Vector2(0.0, 168.0 * sy), "2D CONTEXT → LED GLASS", HORIZONTAL_ALIGNMENT_CENTER, w, sub_size, Color("#9bbcff"))
+	canvas.draw_string(font, Vector2(0.0, 168.0 * sy), "2D CONTEXT -> LED GLASS", HORIZONTAL_ALIGNMENT_CENTER, w, sub_size, Color("#9bbcff"))
 
 	# Progress bar.
 	var px: float = 20.0 * sx

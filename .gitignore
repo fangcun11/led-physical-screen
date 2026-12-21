@@ -8,3 +8,6 @@ Thumbs.db
 
 # Godot
 godot/.godot/
+
+# Godot web export
+godot/build/
