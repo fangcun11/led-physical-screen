@@ -239,6 +239,38 @@ func get_environment_map() -> Dictionary:
 	return {}
 
 
+func set_cover_mode(mode: String) -> void:
+	if _screen is LedScreen:
+		(_screen as LedScreen).set_cover_mode(mode)
+
+
+func get_cover_mode() -> String:
+	if _screen is LedScreen:
+		return (_screen as LedScreen).get_cover_mode()
+	return "2d"
+
+
+func set_view_orbit(yaw_deg: float, pitch_deg: float) -> void:
+	if _screen is LedScreen:
+		(_screen as LedScreen).set_view_orbit(yaw_deg, pitch_deg)
+
+
+func get_view_orbit() -> Dictionary:
+	if _screen is LedScreen:
+		return (_screen as LedScreen).get_view_orbit()
+	return {"yaw": 0.0, "pitch": 0.0}
+
+
+func reset_view() -> void:
+	if _screen is LedScreen:
+		(_screen as LedScreen).reset_view()
+
+
+func orbit_drag(delta: Vector2) -> void:
+	if _screen is LedScreen:
+		(_screen as LedScreen).orbit_drag(delta)
+
+
 func get_exposure() -> float:
 	return _screen.get_exposure()
 
@@ -269,6 +301,26 @@ func _gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion and _press_active:
 		if event.position.distance_to(_press_local_pos) > TAP_MOVE_MAX:
 			_moved = true
+			if _screen is LedScreen:
+				(_screen as LedScreen).orbit_drag(event.relative)
+	elif event is InputEventScreenTouch and event.index == 0:
+		if event.pressed:
+			_press_active = true
+			_press_start_ms = Time.get_ticks_msec()
+			_press_local_pos = event.position
+			_moved = false
+			_long_fired = false
+			accept_event()
+		elif _press_active:
+			_press_active = false
+			if not _long_fired and not _moved:
+				_handle_tap(event.position)
+			accept_event()
+	elif event is InputEventScreenDrag and event.index == 0 and _press_active:
+		if event.position.distance_to(_press_local_pos) > TAP_MOVE_MAX:
+			_moved = true
+			if _screen is LedScreen:
+				(_screen as LedScreen).orbit_drag(event.relative)
 
 
 func _handle_tap(pos: Vector2) -> void:

@@ -19,6 +19,7 @@ const BlurShader = preload("res://addons/led_physical_screen/shaders/led_bloom.g
 const PanelShader = preload("res://addons/led_physical_screen/shaders/led_panel.gdshader")
 const GlassShader = preload("res://addons/led_physical_screen/shaders/led_glass.gdshader")
 const CameraShader = preload("res://addons/led_physical_screen/shaders/led_camera.gdshader")
+const GlassPBR3D = preload("res://addons/led_physical_screen/led_glass_pbr3d.gd")
 
 const HDR_SCALE := 4.0
 const MIN_EXPOSURE := 0.05
@@ -27,6 +28,7 @@ const BLOOM_LEVELS := 4
 const MAX_PANEL_SIZE := 2048
 const QUALITY_CAPS := {"low": 1024, "medium": 1536, "high": 2048}
 const QUALITY_INDEX := {"low": 0.0, "medium": 1.0, "high": 2.0}
+const COVER_MODES := ["pbr3d", "2d"]
 const AMBIENT := 0.55
 const BURN_AMT := 0.62
 
@@ -97,6 +99,8 @@ var _panel_material: ShaderMaterial
 var _glass_viewport: SubViewport
 var _glass_rect: TextureRect
 var _glass_material: ShaderMaterial
+var _cover3d: Node
+var _cover_mode := "2d"
 
 # cover-glass equirectangular environment map (optional; analytic room is the fallback)
 var _env_map: Texture2D = null
@@ -283,6 +287,11 @@ func _build_pipeline() -> void:
 	_glass_viewport = glass_entry[0]
 	_glass_rect = glass_entry[1]
 
+	# 7b) Optional real 3D cover-glass PBR pass (GGX + Fresnel + ray refraction).
+	_cover3d = GlassPBR3D.new()
+	_cover3d.name = "CoverGlass3D"
+	add_child(_cover3d)
+
 	# 8) Optional CAM pass on the final display control.
 	_camera_material = _make_material(CameraShader)
 	_display = TextureRect.new()
@@ -329,8 +338,14 @@ func _link_static_textures() -> void:
 	_glass_material.set_shader_parameter("u_b3", _bloom_v_views[2].get_texture())
 	_glass_material.set_shader_parameter("u_b4", _bloom_v_views[3].get_texture())
 	_camera_material.set_shader_parameter("u_view", _glass_viewport.get_texture())
+	_cover3d.set_panel_texture(_panel_viewport.get_texture())
+	_cover3d.set_bloom_textures(_bloom_v_views[2].get_texture(), _bloom_v_views[3].get_texture())
 	_push_env_params()
 	_push_quality_params()
+	# Honour a cover mode selected before the pipeline was built, and skip the legacy 2D glass pass in 3D mode.
+	_cover3d.set_active(_cover_mode == "pbr3d")
+	_glass_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if _cover_mode == "pbr3d" else SubViewport.UPDATE_ALWAYS
+	_apply_cover_mode()
 
 
 ## Set an equirectangular cover-glass reflection environment.
@@ -420,6 +435,8 @@ func _push_quality_params() -> void:
 	if _glass_material == null:
 		return
 	_glass_material.set_shader_parameter("u_quality", float(QUALITY_INDEX.get(_quality, 2.0)))
+	if _cover3d != null:
+		_cover3d.set_quality(_quality)
 
 
 func _push_env_params() -> void:
@@ -437,6 +454,71 @@ func _push_env_params() -> void:
 		_glass_material.set_shader_parameter("u_env_rot", 0.0)
 		_glass_material.set_shader_parameter("u_env_gain", 1.0)
 		_glass_material.set_shader_parameter("u_env_max_lod", 8.0)
+	if _cover3d != null:
+		_cover3d.set_environment_map(
+			_env_map if (_env_enabled and _env_map != null) else null,
+			_env_rotation_deg, _env_gain, _env_enabled and _env_map != null, _env_max_lod
+		)
+
+
+## Select the cover-glass renderer: "pbr3d" (real 3D mesh + GGX/Fresnel/refraction) or "2d" (legacy shader).
+func set_cover_mode(mode: String) -> void:
+	var m := mode.strip_edges().to_lower()
+	if m == "pbr" or m == "3d":
+		m = "pbr3d"
+	if m != "pbr3d" and m != "2d":
+		return
+	_cover_mode = m
+	if _cover3d != null:
+		_cover3d.set_active(m == "pbr3d")
+	if _glass_viewport != null:
+		_glass_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if m == "pbr3d" else SubViewport.UPDATE_ALWAYS
+	_apply_cover_mode()
+
+
+func get_cover_mode() -> String:
+	return _cover_mode
+
+
+func _apply_cover_mode() -> void:
+	if _display == null:
+		return
+	if _cover_mode == "pbr3d" and _cover3d != null:
+		var tex: Texture2D = _cover3d.get_texture()
+		_display.texture = tex
+		_camera_material.set_shader_parameter("u_view", tex)
+	else:
+		var tex2: Texture2D = _glass_viewport.get_texture()
+		_display.texture = tex2
+		_camera_material.set_shader_parameter("u_view", tex2)
+
+
+## Orbit the 3D cover glass around its vertical / horizontal axes (degrees).
+func set_view_orbit(yaw_deg: float, pitch_deg: float) -> void:
+	if _cover3d != null:
+		_cover3d.set_orbit(yaw_deg, pitch_deg)
+
+
+func get_view_orbit() -> Dictionary:
+	if _cover3d != null:
+		return _cover3d.get_orbit()
+	return {"yaw": 0.0, "pitch": 0.0}
+
+
+func reset_view() -> void:
+	if _cover3d != null:
+		_cover3d.reset_view()
+
+
+## Drag-rotate the 3D cover glass from a relative pointer delta (in control pixels).
+func orbit_drag(delta: Vector2) -> void:
+	if _cover_mode != "pbr3d" or _cover3d == null:
+		return
+	var cur: Dictionary = _cover3d.get_orbit()
+	var px_scale := 1.0
+	if size.x > 1.0:
+		px_scale = clampf(size.x / 336.0, 0.5, 2.5)
+	_cover3d.set_orbit(float(cur["yaw"]) + delta.x * 0.22 * px_scale, float(cur["pitch"]) + delta.y * 0.18 * px_scale)
 
 
 func _bloom_size_for_level(level: int) -> Vector2i:
@@ -568,6 +650,8 @@ func set_exposure(value: float) -> void:
 	_exposure = clampf(value, MIN_EXPOSURE, MAX_EXPOSURE)
 	if _glass_material != null:
 		_glass_material.set_shader_parameter("u_exposure", _exposure)
+	if _cover3d != null:
+		_cover3d.set_exposure(_exposure)
 
 
 func get_exposure() -> float:
@@ -665,6 +749,8 @@ func _apply_grid() -> void:
 	_glass_material.set_shader_parameter("u_hdr_scale", HDR_SCALE)
 	_glass_material.set_shader_parameter("u_exposure", _exposure)
 	_camera_material.set_shader_parameter("u_phys", Vector2(_panel_size))
+	if _cover3d != null:
+		_cover3d.set_grid(grid_vec)
 	_update_panel_size()
 
 
@@ -733,6 +819,8 @@ func _apply_hardware() -> void:
 	_camera_material.set_shader_parameter("u_duty", dim_duty())
 	_camera_material.set_shader_parameter("u_isp", float(hw["isp"]))
 	_camera_material.set_shader_parameter("u_ripple", float(hw["ripple"]))
+	if _cover3d != null:
+		_cover3d.set_hardware(hw)
 	_display.material = _camera_material if _camera_enabled() else null
 
 
@@ -756,6 +844,11 @@ func _update_panel_size() -> void:
 	_panel_material.set_shader_parameter("u_phys", Vector2(target))
 	_glass_material.set_shader_parameter("u_phys", Vector2(target))
 	_camera_material.set_shader_parameter("u_phys", Vector2(target))
+	if _cover3d != null:
+		var aspect: float = float(_resolution.x) / float(maxi(1, _resolution.y))
+		_cover3d.configure(target, aspect)
+		_cover3d.set_grid(Vector2(float(_resolution.x), float(_resolution.y)))
+		_apply_cover_mode()
 
 
 func _schedule_panel_resize() -> void:
@@ -1050,7 +1143,7 @@ func _sync_frame_uniforms() -> void:
 	_camera_material.set_shader_parameter("u_time", _sim_time)
 	_camera_material.set_shader_parameter("u_ae", _cam_ae)
 	_camera_material.set_shader_parameter("u_awb", Vector3(_cam_awb[0], _cam_awb[1], _cam_awb[2]))
-	_display.texture = _glass_viewport.get_texture()
+	_apply_cover_mode()
 
 
 func _process(delta: float) -> void:
@@ -1097,5 +1190,7 @@ func get_state() -> Dictionary:
 		"cam_ae": _cam_ae,
 		"cam_awb": _cam_awb.duplicate(),
 		"emit_frames": _emit_frames,
+		"cover_mode": _cover_mode,
+		"view_orbit": get_view_orbit(),
 		"hardware": get_hardware(),
 	}

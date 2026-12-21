@@ -70,6 +70,7 @@ var _elapsed := 0.0
 var _resolution_label: Label
 var _res_picker: OptionButton
 var _env_toggle: CheckButton
+var _cover_toggle: CheckButton
 var _env_map_texture: Texture2D
 var _env_enabled := true
 var _fields_holder: MarginContainer
@@ -99,9 +100,11 @@ func _ready() -> void:
 		_env_enabled = false
 		if _env_toggle != null:
 			_env_toggle.set_pressed_no_signal(false)
+	_screen.set_cover_mode("pbr3d")
 	_screen.draw_callback = _draw_canvas
 	_screen.tap.connect(_on_tap)
 	_screen.long_press.connect(_on_long_press)
+	_screen.double_tap.connect(_on_double_tap)
 	_update_res_note()
 	_update_state_label()
 
@@ -190,6 +193,23 @@ func _build_ui() -> void:
 	_env_toggle.toggled.connect(_on_env_toggled)
 	env_row.add_child(_env_toggle)
 
+	var cover_row := HBoxContainer.new()
+	cover_row.add_theme_constant_override("separation", 8)
+	panel.add_child(cover_row)
+	var cover_label := Label.new()
+	cover_label.text = "盖板玻璃渲染"
+	cover_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cover_label.add_theme_font_size_override("font_size", 12)
+	cover_label.add_theme_color_override("font_color", Color("#a9bde0"))
+	cover_row.add_child(cover_label)
+	_cover_toggle = CheckButton.new()
+	_cover_toggle.text = "3D PBR"
+	_cover_toggle.button_pressed = true
+	_cover_toggle.tooltip_text = "开启：真实 3D 盖板网格 + GGX/Fresnel 环境反射 + 厚度折射；关闭：旧版 2D 着色器"
+	_cover_toggle.add_theme_font_size_override("font_size", 12)
+	_cover_toggle.toggled.connect(_on_cover_toggled)
+	cover_row.add_child(_cover_toggle)
+
 	# Tabs (mirroring the JS panel: 驱动 / 缺陷 / 光学 / 拍屏)
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 6)
@@ -240,7 +260,7 @@ func _build_ui() -> void:
 	actions.add_child(clear_btn)
 
 	_play_hint = Label.new()
-	_play_hint.text = "点击屏幕：暂停 / 继续 · 长按屏幕：切换自然光（解析窗光；关闭后恢复全景贴图）"
+	_play_hint.text = "点击：暂停 / 继续 · 拖动：旋转 3D 盖板视角 · 双击：复位 · 长按：切换自然光"
 	_play_hint.add_theme_font_size_override("font_size", 11)
 	_play_hint.add_theme_color_override("font_color", Color("#63e7ff"))
 	_play_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -253,7 +273,7 @@ func _build_ui() -> void:
 	panel.add_child(_state_label)
 
 	var footer := Label.new()
-	footer.text = "与 WebGL2 版共用同一套 43 项硬件参数和默认值；盖板玻璃支持 equirectangular 全景贴图反射，未设置贴图时回退到解析式环境。"
+	footer.text = "盖板玻璃 3D PBR：真实圆角倒角网格 + GGX 高光 + Fresnel 环境反射 + 厚度折射/色散；拖动屏幕可旋转视角查看厚度，双击复位。"
 	footer.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	footer.add_theme_font_size_override("font_size", 11)
 	footer.add_theme_color_override("font_color", Color("#596d96"))
@@ -609,6 +629,22 @@ func _on_env_toggled(on: bool) -> void:
 
 
 ## Used by capture_demo.gd to switch between the equirectangular map and analytic fallback.
+func set_cover_enabled(enabled: bool) -> void:
+	if _cover_toggle != null:
+		_cover_toggle.set_pressed_no_signal(enabled)
+	_screen.set_cover_mode("pbr3d" if enabled else "2d")
+	_update_state_label()
+
+
+func _on_cover_toggled(enabled: bool) -> void:
+	set_cover_enabled(enabled)
+
+
+func _on_double_tap(_pos: Vector2) -> void:
+	_screen.reset_view()
+	_update_state_label()
+
+
 func set_env_enabled(enabled: bool) -> void:
 	if _env_toggle != null:
 		_env_toggle.set_pressed_no_signal(enabled)
@@ -637,8 +673,9 @@ func _update_state_label() -> void:
 		return
 	var res: Vector2i = _screen.resolution
 	var hw: Dictionary = _screen.get_hardware()
-	_state_label.text = "网格 %d×%d · 玻璃 %.1f · 自然光 %.2f · 反射 %s · 拍屏 %s · %s" % [
+	_state_label.text = "网格 %d×%d · 玻璃 %.1f · 自然光 %.2f · 反射 %s · 盖板 %s · 拍屏 %s · %s" % [
 		res.x, res.y, float(hw["glass"]), float(hw["daylight"]),
 		"全景贴图" if _env_enabled else "解析环境",
+		"3D PBR" if _screen.get_cover_mode() == "pbr3d" else "2D 着色",
 		"开" if float(hw["camera"]) > 0.5 else "关", "播放中" if _playing else "已暂停"
 	]

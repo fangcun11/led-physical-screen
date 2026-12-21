@@ -2,7 +2,7 @@
 
 用 **Godot 4.8+（GDScript + CanvasItem Shader）** 实现的物理 LED 点阵屏、盖板玻璃与拍屏成像模拟。硬件参数 schema、默认值、分辨率规则与 WebGL2 版完全一致，并补齐了 Web 版的全部动态模拟与渲染 Pass。
 
-- `LedVirtualCanvas`：逻辑分辨率虚拟画布（`SubViewport`）+ 内嵌 `LedScreen`，调用方只负责 2D 绘制，画面自动经过扫描、EMIT、4 级 Bloom、PRESENT、GLASS、可选 CAM 后显示到控件。
+- `LedVirtualCanvas`：逻辑分辨率虚拟画布（`SubViewport`）+ 内嵌 `LedScreen`，调用方只负责 2D 绘制，画面自动经过扫描、EMIT、4 级 Bloom、PRESENT、GLASS（或 3D PBR 盖板）、可选 CAM 后显示到控件。
 - `LedScreen`：独立物理屏渲染节点，可接收任意 `Texture2D`（`ViewportTexture`、`ImageTexture`、视频帧等）。
 - `LedHardware`：43 个硬件参数的默认值、钳制范围、分辨率校验与预设（与 `src/hardware.js` / `src/constants.js` 对齐）。
 
@@ -30,7 +30,7 @@ LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1400x900x24" \
   --script res://tools/capture_demo.gd -- --out=/tmp/godot_demo.png
 ```
 
-`capture_demo.gd` 支持参数：`--out=...`、`--frames=45`、`--res=256x256`、`--daylight=0.85`、`--glass=0`、`--dead=12`、`--camera=1`、`--burn=1`、`--hot-age=1`、`--pwm-mode=1`、`--scan-hz=0`、`--thermal=1`、`--env=0|1`。Demo 默认开启全景贴图（`--env=0` 回退解析式环境）；`--daylight>0.2` 且未显式传 `--env` 时会像长按快捷键一样自动关闭全景贴图，单独预览解析窗光。
+`capture_demo.gd` 支持参数：`--out=...`、`--frames=45`、`--res=256x256`、`--daylight=0.85`、`--glass=0`、`--dead=12`、`--camera=1`、`--burn=1`、`--hot-age=1`、`--pwm-mode=1`、`--scan-hz=0`、`--thermal=1`、`--env=0|1`、`--cover=3d|2d`、`--yaw=deg`、`--pitch=deg`、`--rough=`、`--reflect=`、`--dirt=`、`--thick=`。Demo 默认开启全景贴图（`--env=0` 回退解析式环境）；`--daylight>0.2` 且未显式传 `--env` 时会像长按快捷键一样自动关闭全景贴图，单独预览解析窗光。
 
 Demo 场景（`demo/main.tscn`）右侧是中文控制面板，左侧是 `LedVirtualCanvas`：
 
@@ -39,8 +39,9 @@ Demo 场景（`demo/main.tscn`）右侧是中文控制面板，左侧是 `LedVir
 - **缺陷**（10 项）：坏点子像素、弱灯子像素、常亮子像素、闪烁子像素、坏点簇、失效整行、失效整列、失效模组、烧屏残影速率、热点加速老化
 - **光学 / 拍屏**（18 项）：逐颗 / 模组公差、模组拼缝、模组装配误差、压痕 / Mura 亮度场、HDR Bloom、视角衰减、盖板玻璃层强度、玻璃厚度 / 重影偏移、AG 表面粗糙度、玻璃环境反射、玻璃灰尘 / 划痕 / 指纹、自然光强度 / 色温 / 方向、老化时长、拍屏模式、拍屏效果强度、相机 ISP 强度
 - 「盖板玻璃反射环境」开关（默认开启「全景贴图」）：开启加载 `demo/assets/studio_env.png` 的 Equirectangular 全景反射（左侧天光窗、右侧柔光箱、冷色灯带）；关闭后回退解析式暗室环境，方便 A/B 对比
+- 「盖板玻璃渲染 / 3D PBR」开关（Demo 默认开启）：开启时使用真实 3D 盖板网格 + GGX/Fresnel/厚度折射；关闭后回到旧版 2D `led_glass.gdshader`，方便同参数 A/B（库本身默认仍为 `2d`，不破坏既有项目）
 - 底部提供「重置全部参数」「清除烧屏」按钮，并与 Web 版共用完全一致的 43 项字段、范围、步长和默认值
-- 轻点屏幕：暂停 / 恢复动画；长按屏幕：切换自然光（0 ↔ 0.85），开启解析窗光时自动关闭全景贴图避免两层窗光叠加，关闭自然光后恢复全景贴图
+- 轻点屏幕：暂停 / 恢复动画；拖动屏幕：旋转 3D 盖板视角（左右 ±58°、上下 ±36°，可看到玻璃侧壁厚度与扫光反射）；双击：视角复位；长按屏幕：切换自然光（0 ↔ 0.85），开启解析窗光时自动关闭全景贴图避免两层窗光叠加，关闭自然光后恢复全景贴图
 - 中文界面使用 `demo/assets/ui_font.ttf`（Noto Sans CJK SC 子集，约 130 KB，由 `demo/main.gd` 全部文案重新子集化生成），保证 Web 导出无系统字体时也能正常显示中文
 
 盖板玻璃层先由 v2 的方向空间解析环境（反射向量 → 房间方位角/俯仰角：暗室 HDR 柔光箱 + 冷色辅灯带，自然光带透视 2×2 窗格并随圆角曲面弯折）升级到 **v2.1 Equirectangular 全景环境贴图**：沿同一反射向量 `R = reflect(-V, N)` 采样 2:1 全景图，`glassRough` 映射为 `textureLod` 的 mip 层（`rough × 2.4`，0 清晰 / 1 柔化 / 2 更雾），`glassReflect` 控制强度，倒角折射/色散、双面重影、AG 调制与拍屏联动全部保留；没有设置贴图时自动回退到解析式环境，与 Web 端共用同一套 `envUv` / `envMapRadiance` 数学。解析式 / 全景贴图 / 全景+拍屏对比见 [env-map-comparison.png](../docs/env-map-comparison.png)（v2 对比见 [glass-v2-before-after.png](../docs/glass-v2-before-after.png)）：
@@ -50,6 +51,20 @@ Demo 场景（`demo/main.tscn`）右侧是中文控制面板，左侧是 `LedVir
 开启拍屏（Camera capture）后的效果：
 
 ![Godot camera preview](../docs/godot-camera.png)
+
+## 3D PBR 盖板玻璃（Godot 先行实验版）
+
+分支 `feat/glass-pbr3d-godot` 新增真实的 3D 盖板渲染管线，用来替换原先只作用于 2D 画面的盖板着色器；WebGL 端暂未同步，待视觉验收后再决定是否移植或回退。
+
+- **几何**：`led_glass_pbr3d.gd` 自持独立 3D `SubViewport`（含 `Camera3D`，视场 24°），`Board` 枢轴可绕 Y/X 旋转；按面板尺寸程序化生成圆角矩形挤出玻璃网格 —— 中间平面 + 四周均匀宽度的 2.5D 弧边前表面（边缘法线外倾约 25°）+ 8 段四分之一圆倒角 + 三段侧壁 + 背面闭合；背面与面板之间留有间隙，面板本身是 `z=0` 的独立纹理平面（`led_glass_pbr3d_panel.gdshader`）。
+- **着色**：`shaders/led_glass_pbr3d.gdshader`（`spatial, unshaded, depth_draw_never`, 透明队列优先级 1）完成：
+  - GGX 微表面高光 + Schlick Fresnel（F0=0.04，顶点几何法线 + 轻微 AG 法线扰动）；
+  - 沿反射向量采样 Equirectangular 全景贴图（roughness → mip LOD，`glassRough` 0~2 控制清晰到磨砂），未设置贴图时回退解析暗室；另叠加独立解析窗光（`daylight` / 色温 / 方向）与三盏随全景旋转的 GGX 直射柔光；
+  - **光线折射**：视向量经 IOR 1.5 进入玻璃，追踪到背面再出射到面板平面，按当前像素位置真实采样 `u_panel`（中心无偏移、弧边与倒角处产生透视位移），三通道 IOR 略有差异形成 R/B 色散，边缘配 Beer-Lambert 吸收；
+  - 沿用 2D 版的灰尘 / 细划痕 / 指纹油膜与 AG 雾化（B3/B4 Bloom 采样），最后统一曝光 + `tone_map` + gamma；
+  - `glass=0` 时隐藏玻璃网格，面板直出。
+- **性能档位**：`low` = 0.85× 渲染分辨率、关闭 MSAA、单通道折射；`medium` = 1.0×、2× MSAA、3 通道色散；`high` = 1.25× 超采样、2× MSAA、3 通道色散 + 双面环境反射。
+- **切换与回退**：`set_cover_mode("pbr3d" | "2d")` 随时切回旧版 2D `GLASS` 管线（互斥启停两个离屏视口并刷新显示/拍屏纹理）；默认仍为 `2d`，仅 Demo 主动开启 `pbr3d`。若验收效果不好，直接 `git checkout main` 或重新部署 `main` 的 Web 构建即可完整退回。
 
 ## 导出 Web 版
 
@@ -183,7 +198,10 @@ Display（TextureRect；camera 开启时挂 CAM ShaderMaterial）
 | `set_environment_map(texture, rotation_deg=0.0, gain=1.0)` | 设置 Equirectangular 玻璃反射环境；`texture = null` 回退解析式环境；无 mipmap 的贴图会自动生成 CPU mipmap 副本供 roughness 模糊 |
 | `set_environment_map_transform(rotation_deg=0.0, gain=1.0)` | 只更新旋转（度，绕竖轴）与亮度倍率（钳制 0~16），不重新生成 mipmap |
 | `clear_environment_map()` / `get_environment_map() -> Dictionary` | 清除并回退解析式环境 / 读取 `{enabled, rotation, gain, width, height, max_lod}` |
-| `set_quality(level)` / `get_quality() -> String` | 性能档位：`low`（输出长边上限 1024、1 次反射采样）、`medium`（1536、3 次）、`high`（2048、3 次，默认） |
+| `set_quality(level)` / `get_quality() -> String` | 性能档位：`low`（输出长边上限 1024、1 次反射采样、3D 盖板 0.85× / 无 MSAA）、`medium`（1536、3 次、3D 盖板 1.0× / 2× MSAA）、`high`（2048、3 次、3D 盖板 1.25× / 2× MSAA，默认） |
+| `set_cover_mode(mode)` / `get_cover_mode() -> String` | 盖板渲染模式：`pbr3d`（3D PBR 盖板，别名 `pbr` / `3d`）或 `2d`（旧版 2D 着色器，默认） |
+| `set_view_orbit(yaw_deg, pitch_deg)` / `get_view_orbit() -> Dictionary` | 3D 盖板视角（度），yaw 钳制 ±58°、pitch 钳制 ±36°；返回 `{yaw, pitch}` |
+| `reset_view()` / `orbit_drag(delta: Vector2)` | 复位到正面 / 按指针位移增量旋转视角（拖动超过 14px 阈值后由虚拟画布调用） |
 | `get_virtual_viewport() -> SubViewport` | 逻辑分辨率画布所在的 `SubViewport` |
 | `get_canvas_root() -> Node2D` | 可挂载自定义绘制节点的根节点 |
 | `get_led_screen()` | 内嵌的 `LedScreen` 节点 |
@@ -198,7 +216,8 @@ Display（TextureRect；camera 开启时挂 CAM ShaderMaterial）
 | `resolution: Vector2i` / `set_resolution(w, h) -> bool` | LED 点阵逻辑分辨率，默认 `128×256` |
 | `exposure: float` / `set_exposure(v)` | 曝光系数，默认 `0.45` |
 | `set_environment_map(texture, rotation_deg=0.0, gain=1.0)` / `set_environment_map_transform(...)` / `clear_environment_map()` / `get_environment_map()` | 同 `LedVirtualCanvas`，控制盖板玻璃全景反射与解析 fallback |
-| `set_quality(level)` / `get_quality()` | 同 `LedVirtualCanvas`，控制输出分辨率上限与玻璃反射采样次数 |
+| `set_quality(level)` / `get_quality()` | 同 `LedVirtualCanvas`，控制输出分辨率上限、玻璃反射采样次数与 3D 盖板超采样/MSAA |
+| `set_cover_mode(mode)` / `get_cover_mode()` / `set_view_orbit(yaw, pitch)` / `get_view_orbit()` / `reset_view()` / `orbit_drag(delta)` | 同 `LedVirtualCanvas`，控制 3D PBR 盖板切换与轨道视角 |
 | `set_surface_texture(texture: Texture2D)` / `get_surface_texture()` | 设置输入画面；`null` 视为黑色输入 |
 | `set_hardware(patch)` / `get_hardware()` / `reset_hardware()` | 硬件参数接口，同 Web 版；切换分辨率时按分辨率上限钳制 |
 | `dim_duty() -> float` | 按 `dimMode` 计算当前调光占空比（0=满占空比，1=线性，2=gamma 0.65） |
@@ -206,7 +225,7 @@ Display（TextureRect；camera 开启时挂 CAM ShaderMaterial）
 | `reset_thermal_state()` | 重置模组负载/热场/rail/EMIT 拖尾历史 |
 | `complete_scan_immediate()` | 立即结束当前行扫描并直通显示（切到 `scanHz<=0` 时自动调用） |
 | `advance(dt)` | 手动推进热场/相机 ISP/烧屏一步（确定性测试/离线截图） |
-| `get_state() -> Dictionary` | 读取 `load`、`load_target`、`heat`、`rail`、`scan_active`、`camera`、`sim_time`、`resolution`、`modules`、`mod_heat`、`mod_sag`、`mod_age`、`cam_ae`、`cam_awb`、`emit_frames`、`hardware` |
+| `get_state() -> Dictionary` | 读取 `load`、`load_target`、`heat`、`rail`、`scan_active`、`camera`、`sim_time`、`resolution`、`modules`、`mod_heat`、`mod_sag`、`mod_age`、`cam_ae`、`cam_awb`、`emit_frames`、`cover_mode`、`view_orbit`、`hardware` |
 | 信号 `resolution_changed(width, height)` / `hardware_changed` | 状态变更通知 |
 
 ### 分辨率规则
@@ -230,8 +249,8 @@ LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 900x700x24" \
   --script res://tests/render_test.gd
 ```
 
-- `tests/smoke_test.gd`：硬件默认值/钳制/未知键、分辨率校验与预设、虚拟画布/手势映射、曝光钳制、新管线纹理与 4 级 Bloom uniform 绑定、`low/medium/high` 性能档位与 `u_quality` 绑定、全景环境贴图 API / 自动 mipmap / 旋转增益钳制 / 清空回退解析环境、dimMode 三种占空比、CAM 开关、热场/压降/烧屏推进、状态快照字段。
-- `tests/render_test.gd`：真实 OpenGL 渲染下验证 SceneStats 回读得到场景负载、热场升温、EMIT 执行、烧屏浮点累积、RGBAF 模组状态上传、行扫描启动、相机 AE 自适应。
+- `tests/smoke_test.gd`：硬件默认值/钳制/未知键、分辨率校验与预设、虚拟画布/手势映射、曝光钳制、新管线纹理与 4 级 Bloom uniform 绑定、`low/medium/high` 性能档位与 `u_quality` 绑定、全景环境贴图 API / 自动 mipmap / 旋转增益钳制 / 清空回退解析环境、3D PBR 盖板模式切换/网格/轨道旋转与拖动/双击/性能档位/参数转发/状态字段、dimMode 三种占空比、CAM 开关、热场/压降/烧屏推进、状态快照字段。
+- `tests/render_test.gd`：真实 OpenGL 渲染下验证 SceneStats 回读得到场景负载、热场升温、EMIT 执行、烧屏浮点累积、RGBAF 模组状态上传、行扫描启动、相机 AE 自适应；3D PBR 盖板视口纹理非空/非黑、1.25× 超采样尺寸、轨道视角像素变化、低档位降采样，以及切回 2D 的旧玻璃管线恢复。
 - `capture_demo.gd`：离线生成默认/自然光/拍屏/分辨率/缺陷等场景截图，用于目视回归。
 
 期望输出均为 `[result] ALL PASS`。
@@ -244,8 +263,9 @@ godot/
 ├── addons/led_physical_screen/
 │   ├── plugin.cfg / plugin.gd
 │   ├── led_hardware.gd           # 43 键硬件 schema、分辨率规则与预设
-│   ├── led_virtual_canvas.gd     # 虚拟画布 + 手势输入
-│   ├── led_screen.gd             # 完整多 Pass 管线与 CPU 动态模拟
+│   ├── led_virtual_canvas.gd     # 虚拟画布 + 手势输入（含 3D 拖动旋转转发）
+│   ├── led_screen.gd             # 完整多 Pass 管线与 CPU 动态模拟（含 2D/3D 盖板切换）
+│   ├── led_glass_pbr3d.gd        # 3D PBR 盖板：网格/相机/环境/轨道视角
 │   └── shaders/
 │       ├── led_scan.gdshader     # 行扫描揭露 + driverDelay 斜切
 │       ├── led_burn.gdshader     # 烧屏累积
@@ -255,11 +275,13 @@ godot/
 │       ├── led_down.gdshader     # Bloom 2×2 降采样
 │       ├── led_bloom.gdshader    # 可分离 9-tap 高斯模糊
 │       ├── led_panel.gdshader    # PRESENT：灯珠物理成像 + 4 级 Bloom 合成
-│       ├── led_glass.gdshader    # GLASS：盖板/自然光/雾度/tone map
+│       ├── led_glass.gdshader    # GLASS：2D 盖板/自然光/雾度/tone map（旧版保留）
+│       ├── led_glass_pbr3d.gdshader       # 3D PBR 盖板：GGX/Fresnel/IBL/折射色散
+│       ├── led_glass_pbr3d_panel.gdshader # 3D 盖板后的 LED 面板平面直出
 │       └── led_camera.gdshader   # CAM：拍屏与相机 ISP
 ├── demo/
 │   ├── main.tscn                 # 演示场景
-│   ├── main.gd                   # 中文 43 项硬件配置面板与演示画面（含全景贴图反射开关）
+│   ├── main.gd                   # 中文 43 项硬件配置面板与演示画面（含全景贴图 / 3D PBR 开关）
 │   └── assets/
 │       ├── ui_font.ttf           # Noto Sans CJK SC 子集字体（Web 中文显示）
 │       └── studio_env.png        # 演示用 2048×1024 Equirectangular 全景环境贴图
