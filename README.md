@@ -99,10 +99,13 @@ npm run preview  # 预览 dist/
 │       ├── main.js            # 演示页入口（默认加载 player.js，?virtual 加载 virtual.js）
 │       ├── player.js          # 原播放页启动、触摸接线、分辨率切换、requestAnimationFrame 调度
 │       ├── virtual.js         # VirtualCanvas 2D 绘制示例（?virtual=1）
+│       ├── virtualVideo.js    # 虚拟屏幕播放 B 站/直链视频示例（?virtual=1&bili=1）
+│       ├── biliSource.js      # B 站 playurl 解析 + CORS 代理兜底
+│       ├── biliFallback.js    # 默认视频的临时 CDN 直链（部署前刷新）
 │       ├── scenes.js          # 播放页 / 纯色卡 / 驱动测试卡（多分辨率适配）
 │       ├── panel.js           # 硬件参数面板 + 分辨率选择
 │       └── styles/            # 页面样式 + 内嵌字体的 @font-face
-├── tests/                     # Vitest 单元测试（硬件/字体/缓冲/着色器/触摸/分辨率/演示场景/虚拟画布）
+├── tests/                     # Vitest 单元测试（硬件/字体/缓冲/着色器/触摸/分辨率/演示场景/虚拟画布/扫描线/B 站解析）
 ├── .github/workflows/ci.yml   # GitHub Actions：npm ci + test + build
 ├── docs/preview.jpg           # README 预览图
 ├── licenses/                  # 第三方字体许可证
@@ -349,6 +352,7 @@ requestAnimationFrame(frame);
 - 如果绕过返回的上下文直接改内部 canvas 像素（例如 `vc.canvas.getContext('2d')` 原生调用），调用 `vc.invalidate()` 标记下一帧重新采样
 - 完整引擎能力仍通过 `vc.led` 使用，例如 `vc.led.setHardware({ daylight: 1 })`、`vc.led.setExposure(...)`、`vc.led.getState()`；`dispose()` 会停止循环、移除 resize 监听并释放 WebGL 资源（不会移除真实 canvas 元素）
 - 演示页访问 `?virtual=1` 可查看 VirtualCanvas 2D 绘制示例（`?virtual=1&res=128x256&daylight=1` 等参数同样生效）
+- 演示页访问 `?virtual=1&bili=1` 可让虚拟画布播放一段 B 站竖屏视频：`<video crossorigin="anonymous">` → `ctx.drawImage(video)` → VirtualCanvas → LED 物理屏；`?virtual=1&bvid=BV号` 可换视频，`?virtual=1&video=<允许跨域的 MP4 地址>` 可播放任意直链。轻点画面播放/暂停，长按画面开/关声音
 
 ## 硬件参数
 
@@ -390,6 +394,7 @@ URL 查询参数使用兼容原型的短别名，例如：
 - 面板顶部“逻辑分辨率”：切换 `64×128` / `128×128` / `128×256` / `256×256` / `256×512`，同时更新 URL `?res=`
 - `window.__led`：调试接口，保留原型的 `getState()` / `setHardware()` / `setPos()` / `setView()` / `setExposure()` / `setCamera()` / `clearBurnIn()` / `openPanel()` 等方法，并新增 `getResolution()` / `setResolution('256x256')`
 - URL 加 `?virtual=1`：切到 `VirtualCanvas` 2D 绘制示例（点击画面播放/暂停；`window.__virtualCanvas` 为虚拟画布实例，`window.__setVirtualHardware(patch)` 可调硬件参数）
+- URL 加 `?virtual=1&bili=1`：虚拟屏幕播放 B 站竖屏视频（`?bvid=BV...` 换视频，`?video=MP4直链` 换任意可跨域视频）；轻点播放/暂停，长按开/关声音。`window.__biliState()` 可查看解析/播放状态
 
 ## 盖板玻璃层
 
@@ -432,7 +437,7 @@ URL 查询参数使用兼容原型的短别名，例如：
 
 ## 工程化与回归保护
 
-- `npm test`：66 个单元测试（9 个测试文件），覆盖硬件默认值/钳制/URL 参数（含 `res` 与玻璃分项）、多分辨率常量/校验/预设、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制与缩放、演示场景多分辨率适配、着色器关键回归点与分辨率 uniform、独立 GLASS Pass 契约与玻璃参数、TouchPanel 坐标映射/多指/手势/合成输入/分辨率同步、VirtualCanvas 脏帧采样/提交/布局/分辨率切换/生命周期
+- `npm test`：74 个单元测试（11 个测试文件），覆盖硬件默认值/钳制/URL 参数（含 `res` 与玻璃分项）、多分辨率常量/校验/预设、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制与缩放、演示场景多分辨率适配、着色器关键回归点与分辨率 uniform、独立 GLASS Pass 契约与玻璃参数、TouchPanel 坐标映射/多指/手势/合成输入/分辨率同步、VirtualCanvas 脏帧采样/提交/布局/分辨率切换/生命周期、行扫描连续帧防饥饿、B 站 playurl 解析与代理兜底
 - `tests/glass.test.js`：验证盖板玻璃默认值/范围/URL 别名/钳制，以及 `PRESENT` 只输出线性 HDR、`GLASS` 包含全部物理阶段和 `glass=0` 直通、`CAM` 不再写死旧斜向反光
 - `tests/resolution.test.js`：验证 32 倍数校验、模组数上限、预设表与 `parseResolution()` 格式
 - `tests/demoScenes.test.js`：验证五种预设及任意合法分辨率下三个演示场景均可绘制并填满缓冲

@@ -1,22 +1,19 @@
 import { VirtualCanvas } from '../VirtualCanvas.js';
 import { TouchPanel } from '../input/TouchPanel.js';
 import { parseHardwareQuery } from '../hardware.js';
+import { startVideoDemo } from './virtualVideo.js';
 
-/* VirtualCanvas 演示页：只使用普通 Canvas 2D 绘制，LED 物理效果与真实 canvas 输出全由 VirtualCanvas 接管。 */
-export function startVirtualDemo(canvas) {
+function createVirtualCanvas(canvas) {
   const query = parseHardwareQuery(location.search);
-  let vc;
-  try {
-    const options = {};
-    if (query.resolution) options.resolution = { width: query.resolution.width, height: query.resolution.height };
-    if (Object.keys(query.patch).length) options.hardware = query.patch;
-    if (query.exposure !== null) options.exposure = query.exposure;
-    vc = new VirtualCanvas(canvas, options);
-  } catch (error) {
-    document.body.innerHTML = '<p style="color:#fff;font:14px sans-serif;padding:20px">当前浏览器不支持 WebGL2</p>';
-    throw error;
-  }
+  const options = {};
+  if (query.resolution) options.resolution = { width: query.resolution.width, height: query.resolution.height };
+  if (Object.keys(query.patch).length) options.hardware = query.patch;
+  if (query.exposure !== null) options.exposure = query.exposure;
+  return new VirtualCanvas(canvas, options);
+}
 
+/* 纯 2D 动画示例（?virtual=1） */
+function startCanvasDemo(vc) {
   const ctx = vc.getContext('2d');
   const touch = new TouchPanel(vc.displayCanvas, { width: vc.width, height: vc.height });
   let playing = true;
@@ -56,14 +53,12 @@ export function startVirtualDemo(canvas) {
     ctx.arc(17, 16, 2.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#b8c9f2';
-    ctx.font = 'bold 8px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.font = 'bold 7px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = 'bold 7px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.fillText('VIRTUAL CANVAS', 23, 16.5);
     ctx.textAlign = 'right';
     ctx.fillStyle = playing ? '#7fe9ff' : '#ffd166';
-    ctx.font = '7px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.fillText(playing ? 'LIVE' : 'PAUSE', 111, 16.5);
 
     /* 中央唱片 / 轨道动画：普通 2D 路径 + 渐变 + shadowBlur */
@@ -188,4 +183,18 @@ export function startVirtualDemo(canvas) {
   window.__setVirtualHardware = (patch) => vc.led.setHardware(patch);
   requestAnimationFrame(frame);
   touch.setResolution(vc.width, vc.height);
+}
+
+export function startVirtualDemo(canvas) {
+  let vc;
+  try {
+    vc = createVirtualCanvas(canvas);
+  } catch (error) {
+    document.body.innerHTML = '<p style="color:#fff;font:14px sans-serif;padding:20px">当前浏览器不支持 WebGL2</p>';
+    throw error;
+  }
+  const params = new URLSearchParams(location.search);
+  const wantsVideo = params.has('video') || params.has('mp4') || params.has('bvid') || params.has('bili');
+  if (wantsVideo) startVideoDemo(vc, params);
+  else startCanvasDemo(vc);
 }

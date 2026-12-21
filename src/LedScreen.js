@@ -161,6 +161,7 @@ export class LedScreen {
     this.scanActive = false;
     this.scanRevealed = false;
     this.scanChangePhase = 0;
+    this.scanStartAt = 0;
     this.firstFrame = true;
     this.burnDirty = false;
     const pixels = this.width * this.height;
@@ -704,15 +705,14 @@ export class LedScreen {
   composeScan(now) {
     if (!this.scanActive || !this.gl) return false;
     const hz = Math.max(1, this.HW.scanHz);
-    const curPhase = ((now / 1000) * hz) % 1;
-    if (!this.scanRevealed && curPhase < this.scanChangePhase) this.scanRevealed = true;
-    if (this.scanRevealed) {
+    const elapsed = Math.max(0, now - this.scanStartAt);
+    const delta = elapsed / (1000 / hz);
+    if (this.scanRevealed || delta >= 1) {
       this.shownBuf.set(this.pendingBuf);
       this.uploadShown();
       this.scanActive = false;
       return true;
     }
-    const delta = curPhase - this.scanChangePhase;
     if (delta <= 0) return false;
     const skewRows = Math.max(0, Math.min(2, this.HW.driverDelay)) * 3.0;
     const w = this.width;
@@ -756,9 +756,15 @@ export class LedScreen {
       this.renderPipeline();
       return true;
     }
-    this.scanActive = true;
-    this.scanRevealed = false;
-    this.scanChangePhase = ((now / 1000) * this.HW.scanHz) % 1;
+    /* 连续动画（如视频每 30fps 向虚拟画布绘制）不能每来一帧就重置扫描起点，
+       否则扫描线相位一直追不上新帧，画面会卡在启动时的第一帧。扫描进行中只更新 pendingBuf，
+       让当前这轮行扫描按原相位走完，下一帧再开新一轮。 */
+    if (!this.scanActive) {
+      this.scanActive = true;
+      this.scanRevealed = false;
+      this.scanChangePhase = ((now / 1000) * this.HW.scanHz) % 1;
+      this.scanStartAt = now;
+    }
     this.composeScan(now);
     /* 新内容在下一次 rAF 起逐像素行揭露；先不在事件回调里阻塞整帧 */
     return false;

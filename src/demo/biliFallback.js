@@ -1,0 +1,3 @@
+/* 默认 B 站视频的临时 CDN 直链（Bilibili 返回的 MP4 带时效）。
+   正常播放时直接走这里；若已过期或请求其他 BV，页面会自动经代理重新解析 playurl。 */
+export const BILI_FALLBACK_URL = 'https://upos-sz-mirrorcoso1.bilivideo.com/upgcxcode/37/74/44562317437/44562317437_qe1-1-16.mp4?e=ig8euxZM2rNcNbRVhwdVhwdlhWdVhwdVhoNvNC8BqJIzNbfq9rVEuxTEnE8L5F6VnEsSTx0vkX8fqJeYTj_lta53NCM=&og=cos&mid=0&oi=660731235&platform=html5&gen=playurlv3&os=coso1bv&trid=40c9d86433944844995a73a976e2eceh&deadline=1797841729&nbs=1&uipk=5&upsig=28b9b14031aa8aba9c0cf838fa325f83&uparams=e,og,mid,oi,platform,gen,os,trid,deadline,nbs,uipk&bvc=vod&nettype=0&bw=377434&lrs=0&V=v3.1.6&agrr=1&buvid=&build=0&dl=0&f=h_0_0&orderid=0,1';
