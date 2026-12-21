@@ -140,13 +140,15 @@ void main(){
   vec2 ang = uv - 0.5;
   float a2 = dot(ang, ang);
 
-  /* 折射视差 + 轻微色散：厚度使面板采样向视角反方向偏移 */
+  /* 折射视差是几何偏移，已在 PRESENT 的解析灯珠坐标阶段完成，避免对已光栅化的
+     亚像素灯珠做二次重采样而产生摩尔纹 / 竖条纹；这里只保留轻微 RGB 色散残余。 */
   float thickGlass = thick * glassK;
   vec2 parUv = -tilt * cellUv * (0.45 * thickGlass);
   float disp = min(0.18, 0.055 * thickGlass);
-  vec2 uvR = clamp(uv + parUv * (1.0 + disp), 0.0, 1.0);
-  vec2 uvG = clamp(uv + parUv, 0.0, 1.0);
-  vec2 uvB = clamp(uv + parUv * (1.0 - disp), 0.0, 1.0);
+  vec2 parDisp = parUv * disp;
+  vec2 uvR = clamp(uv + parDisp, 0.0, 1.0);
+  vec2 uvG = uv;
+  vec2 uvB = clamp(uv - parDisp, 0.0, 1.0);
   vec3 panelLin = vec3(
     texture(uPanel, uvR).r,
     texture(uPanel, uvG).g,

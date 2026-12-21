@@ -82,6 +82,15 @@ describe('glass pass shader contract', () => {
     }
   });
 
+  it('applies cover-glass parallax analytically in PRESENT to avoid high-resolution moire stripes', () => {
+    expect(PRESENT_FRAG).toContain('uniform float uParallax;');
+    expect(PRESENT_FRAG).toContain('vec2 gp0 = gpBase - screenTilt * uParallax;');
+    expect(PRESENT_FRAG).not.toContain('uGlassThickness');
+    expect(GLASS_FRAG).toContain('vec2 uvG = uv;');
+    expect(GLASS_FRAG).toContain('vec2 parDisp = parUv * disp;');
+    expect(GLASS_FRAG).not.toContain('uv + parUv * (1.0 + disp)');
+  });
+
   it('CAM no longer hard-codes the old diagonal glass sheen', () => {
     expect(CAM_FRAG).not.toContain('vec3(0.016, 0.022, 0.038)');
     expect(CAM_FRAG).not.toContain('float sheen');

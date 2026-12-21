@@ -284,6 +284,7 @@ export class LedScreen {
       bloom: this._loc(presentP, 'uBloom'), ghost: this._loc(presentP, 'uGhost'), seam: this._loc(presentP, 'uSeam'),
       view: this._loc(presentP, 'uViewAngle'), tol: this._loc(presentP, 'uTolerance'),
       assembly: this._loc(presentP, 'uAssembly'), mura: this._loc(presentP, 'uMura'),
+      parallax: this._loc(presentP, 'uParallax'),
     };
     this.UG = {
       panel: this._loc(glassP, 'uPanel'), b3: this._loc(glassP, 'uB3'), b4: this._loc(glassP, 'uB4'),
@@ -557,6 +558,9 @@ export class LedScreen {
     gl.uniform1f(UPR.tol, HW.tolerance);
     gl.uniform1f(UPR.assembly, HW.assembly);
     gl.uniform1f(UPR.mura, HW.mura);
+    const glassK = Math.max(0, Math.min(2, HW.glass));
+    const glassThick = Math.max(0, Math.min(3, HW.glassThickness));
+    gl.uniform1f(UPR.parallax, 0.45 * glassK * glassThick);
     this.drawFS();
 
     /* Pass 5: 独立盖板玻璃层（透射/折射/反射/重影/AG 雾度/表面瑕疵 → 曝光/色调映射） */

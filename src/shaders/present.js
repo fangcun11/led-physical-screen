@@ -16,6 +16,7 @@ uniform float uViewAngle;
 uniform float uTolerance;
 uniform float uAssembly;
 uniform float uMura;
+uniform float uParallax;
 out vec4 outColor;
 
 const mat3 SRGB2LED = mat3(
@@ -41,7 +42,11 @@ float hash21(vec2 p){
 
 void main(){
   float cellPx = uPhys.x / uGrid.x;
-  vec2 gp0 = gl_FragCoord.xy / cellPx;
+  /* 盖板玻璃折射视差：在灯珠解析坐标上直接偏移再栅格化，而不是在 GLASS 里
+     重采样已经画好的 LED 亚像素栅格（高分辨率下重采样会产生明显竖条纹）。 */
+  vec2 gpBase = gl_FragCoord.xy / cellPx;
+  vec2 screenTilt = clamp(gpBase / uGrid * 2.0 - 1.0, vec2(-1.0), vec2(1.0));
+  vec2 gp0 = gpBase - screenTilt * uParallax;
   vec2 mBlk = floor(gp0 / 32.0);
 
   /* 模组装配误差：整块 32×32 模组平移 / 轻微旋转 / 高度引起的缩放，超出模组边界露出基板暗缝 */
