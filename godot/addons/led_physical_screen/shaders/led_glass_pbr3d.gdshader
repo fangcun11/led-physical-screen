@@ -2,7 +2,9 @@ shader_type spatial;
 render_mode unshaded, blend_mix, depth_draw_never, cull_back;
 
 /* Cover-glass v3: real 3D cover glass rendered with an analytic PBR BRDF.
-   - Extruded, rounded, slightly curved glass mesh (real 3D normals from bevel geometry).
+   - Slim LED cover glass: flat face + narrow curved rim + tangent-continuous roundover
+     merged with the side wall into one smooth-normal shell, plus a matte dark edge frame
+     and a narrow black silkscreen (frit) border on the face perimeter.
    - GGX specular lobe + Schlick Fresnel (dielectric F0 = 0.04) with equirectangular IBL
      (roughness -> mip LOD) and analytic GGX direct highlights from the studio fixtures.
    - Physically-inspired screen-space-free refraction: view ray refracts through the glass
@@ -23,8 +25,8 @@ uniform float u_env_max_lod = 8.0;
 uniform mat4 u_board_inv = mat4(1.0);
 uniform mat3 u_board_to_world = mat3(1.0);
 uniform vec2 u_panel_size = vec2(1.0, 2.0);
-uniform vec2 u_outer_half = vec2(0.512, 1.012);
-uniform float u_corner_r = 0.055;
+uniform vec2 u_outer_half = vec2(0.510, 1.010);
+uniform float u_corner_r = 0.018;
 uniform vec2 u_phys = vec2(336.0, 672.0);
 uniform vec2 u_grid = vec2(128.0, 256.0);
 uniform float u_hdr_scale = 4.0;
@@ -38,8 +40,9 @@ uniform float u_daylight = 0.0;
 uniform float u_daylight_temp = 5600.0;
 uniform float u_daylight_angle = 135.0;
 uniform float u_quality = 2.0;
-uniform float u_back_z = 0.012;
-uniform float u_base_thickness = 0.040;
+uniform float u_back_z = 0.010;
+uniform float u_base_thickness = 0.026;
+uniform float u_bevel_w = 0.012;
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
@@ -368,8 +371,9 @@ void fragment() {
 			smudge = smudge_mask(g);
 		}
 		float glass_sdf = sd_round_box(vec2(p.x, p.y), u_outer_half, u_corner_r);
+		float edge_d = max(-glass_sdf, 0.0); // inward distance from the outer silhouette
 		float edge_w = 0.11 * u_panel_size.x;
-		float edge_dust = 1.15 - 0.30 * smoothstep(0.0, edge_w, max(-glass_sdf, 0.0));
+		float edge_dust = 1.15 - 0.30 * smoothstep(0.0, edge_w, edge_d);
 		dust *= edge_dust;
 		float occl = clamp((dust * 0.28 + scratch * 0.14 + smudge * 0.03) * dirt_k, 0.0, 0.60);
 
@@ -419,6 +423,13 @@ void fragment() {
 		float refl_gain = reflect_k * glass_k * dirt_boost;
 		vec3 refl_col = (env_col + direct) * F * refl_gain;
 
+		/* Front face vs slim dark bezel: the roundover + side wall are matte dark frame,
+		   and a narrow black silkscreen band sits just inside the clear glass perimeter. */
+		float front_k = smoothstep(u_bevel_w - 0.0015, u_bevel_w + 0.0015, edge_d);
+		float frit_w = 0.016 * u_panel_size.x;
+		float frit = (1.0 - smoothstep(u_bevel_w, u_bevel_w + frit_w, edge_d)) * front_k;
+		refl_col *= 1.0 - 0.30 * frit;
+
 		/* Refraction through the 3D slab to the LED panel plane (IOR 1.5, RGB dispersion). */
 		float path_len = 0.0;
 		vec2 uv_g = trace_panel_uv(p, n_geom, V, 1.500, path_len);
@@ -447,6 +458,7 @@ void fragment() {
 		vec3 trans_tint = exp(-absorb * optical_path * glass_k * 0.86);
 		panel_lin *= trans_tint;
 		panel_lin *= (1.0 - occl) * (1.0 - fresnel * glass_k * 0.92);
+		panel_lin *= 1.0 - 0.94 * frit;
 
 		/* AG haze from B3/B4 bloom at the refracted panel coordinate. */
 		vec3 haze_lin = vec3(0.0);
@@ -458,7 +470,7 @@ void fragment() {
 			float a2_shade = 0.25 * dot(g_tilt, g_tilt);
 			float haze_amt = 0.045 * glass_k * rough_gain * (1.0 + 0.8 * a2_shade);
 			haze_amt *= 1.0 + 0.32 * smudge * dirt_k;
-			haze_lin = max(led_to_srgb(haze_led), vec3(0.0)) * haze_amt;
+			haze_lin = max(led_to_srgb(haze_led), vec3(0.0)) * haze_amt * (1.0 - 0.90 * frit);
 		}
 
 		/* Dirt scattering + restrained daylight veiling glare. */
@@ -468,7 +480,15 @@ void fragment() {
 		vec3 veil_lin = day_tint * day_k * (0.0012 + 0.0026 * rough)
 			* (1.0 + 0.35 * smudge * dirt_k);
 
-		vec3 total = panel_lin + haze_lin + refl_col + dirt_scatter + veil_lin;
+		/* Slim matte dark LED edge frame: dark anodized / black frit body, with a restrained
+		   Fresnel + GGX rim highlight from the roundover instead of a thick crystal side wall. */
+		float frame_fres = 0.030 + 0.55 * pow(1.0 - NdotV, 5.0);
+		vec3 frame_col = vec3(0.007, 0.009, 0.013);
+		frame_col += (env_col * 0.070 + direct * 0.16) * frame_fres * reflect_k * (0.55 + 0.45 * glass_k);
+		frame_col *= 1.0 - occl * 0.5;
+		frame_col += dirt_scatter * 0.5;
+		vec3 glass_total = panel_lin + haze_lin + refl_col + dirt_scatter + veil_lin;
+		vec3 total = mix(frame_col, glass_total, front_k);
 		vec3 mapped = tone_map(max(total, vec3(0.0)) * u_exposure);
 		ALBEDO = pow(clamp(mapped, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
 		ALPHA = 1.0;

@@ -2,8 +2,9 @@ class_name LedGlassPBR3D
 extends Node
 ## Real 3D cover-glass PBR renderer for the LED physical screen.
 ## Owns a 3D SubViewport with a camera, an LED panel backdrop quad and an extruded,
-## rounded, slightly curved cover-glass mesh shaded by led_glass_pbr3d.gdshader
-## (GGX + Schlick Fresnel + equirect IBL + ray refraction through the slab).
+## slim LED-style cover-glass mesh (flat face, narrow curved rim, tangent roundover,
+## dark frame side wall) shaded by led_glass_pbr3d.gdshader (GGX + Schlick Fresnel
+## + equirect IBL + ray refraction through the slab).
 
 const PanelShader = preload("res://addons/led_physical_screen/shaders/led_glass_pbr3d_panel.gdshader")
 const GlassShader = preload("res://addons/led_physical_screen/shaders/led_glass_pbr3d.gdshader")
@@ -11,13 +12,15 @@ const GlassShader = preload("res://addons/led_physical_screen/shaders/led_glass_
 const PANEL_H := 2.0
 const FOV_DEG := 24.0
 const CAMERA_FIT := 1.025
-const BACK_Z := 0.012
-const BASE_THICKNESS := 0.040
-const MARGIN_RATIO := 0.012
-const BEVEL_RATIO := 0.038
-const CORNER_RATIO := 0.055
+const BACK_Z := 0.010
+const BASE_THICKNESS := 0.026
+const MARGIN_RATIO := 0.010
+const BEVEL_RATIO := 0.012
+const CORNER_RATIO := 0.018
+const MAX_BEVEL_DROP_FRAC := 0.72
 const FACE_TILT_TARGET := 0.42
 const CURVE_BAND_RATIO := 0.30
+const CURVE_BAND_MAX_CORNER := 0.75
 const BEVEL_SEGS := 8
 const CORNER_SEGS := 10
 const EDGE_V_SEGS := 8
@@ -283,70 +286,75 @@ func _rebuild_geometry(w: float, h: float, thick_param: float) -> void:
 	var margin := MARGIN_RATIO * w
 	var outer_hx := w * 0.5 + margin
 	var outer_hy := h * 0.5 + margin
-	var outer_r := CORNER_RATIO * w
-	var bevel_w := BEVEL_RATIO * w
+	var outer_r := minf(CORNER_RATIO * w, minf(outer_hx, outer_hy) * 0.25)
 	var slab_t := BASE_THICKNESS * w * thick_scale
 	var z_back := BACK_Z * w
 	var z_boundary := z_back + slab_t
-	var bevel_drop := slab_t * 0.74
-	var rim_z := z_boundary - bevel_drop
 
-	# 2.5D curved rim: the front face is flat in the centre and bends outward over a
-	# uniform-width band along the perimeter, reaching FACE_TILT_TARGET slope at the
-	# bevel boundary (so softbox / window reflections sweep across the rim like real glass).
+	# Slim LED cover-glass edge: flat face + narrow curved rim + tangent-continuous
+	# roundover + dark side band. The roundover starts with the rim's boundary slope
+	# (atan(FACE_TILT_TARGET)) and ends vertical at the side wall. Its width shrinks
+	# for very thin slabs so a matte dark side band always remains.
+	var phi0 := atan(FACE_TILT_TARGET)
+	var arc_span := cos(phi0) / maxf(1.0 - sin(phi0), 0.001)
+	var bevel_w := minf(BEVEL_RATIO * w, slab_t * MAX_BEVEL_DROP_FRAC / maxf(arc_span, 0.001))
+	bevel_w = maxf(bevel_w, 0.0015 * w)
 	var face_hx := outer_hx - bevel_w
 	var face_hy := outer_hy - bevel_w
-	var band := CURVE_BAND_RATIO * minf(face_hx, face_hy)
+	var arc_r := bevel_w / maxf(1.0 - sin(phi0), 0.001)
+	var arc_drop := arc_r * cos(phi0)
+	var rim_z := z_boundary - arc_drop
+
+	# Narrow curved rim: capped below the corner radius so it wraps small-radius corners
+	# smoothly (no wide diagonal miter facets) while still giving sweeping rim reflections.
+	var band := minf(CURVE_BAND_RATIO * minf(face_hx, face_hy), outer_r * CURVE_BAND_MAX_CORNER)
 	var sag_total := FACE_TILT_TARGET * band * 0.5
 	var inner_hx := face_hx - band
 	var inner_hy := face_hy - band
-	var inner_r := maxf(0.0008, outer_r - bevel_w - band)
-	var inner_outline := _rounded_rect_outline(inner_hx, inner_hy, inner_r)
-	var n := inner_outline.size()
-	var main_rings: Array = []
-	for s in [0.14, 0.32, 0.52, 0.70, 0.84, 0.94]:
+	var face_outline := _rounded_rect_outline(inner_hx, inner_hy, outer_r)
+	var n := face_outline.size()
+	var rings: Array = []
+	for s in [0.14, 0.32, 0.52, 0.70, 0.84, 0.94, 1.0]:
 		var ring := PackedVector3Array()
 		ring.resize(n)
 		for i in range(n):
-			var pt: Vector2 = inner_outline[i] * float(s)
+			var pt: Vector2 = face_outline[i] * float(s)
 			ring[i] = Vector3(pt.x, pt.y, z_boundary + sag_total)
-		main_rings.append(ring)
-	for u in [1.0, 0.88, 0.74, 0.58, 0.42, 0.28, 0.16, 0.07, 0.0]:
+		rings.append(ring)
+	for u in [0.85, 0.65, 0.42, 0.20, 0.07, 0.0]:
 		var d := band * float(u)
-		var outline := _rounded_rect_outline(face_hx - d, face_hy - d, maxf(0.0008, outer_r - bevel_w - d))
+		var outline := _rounded_rect_outline(face_hx - d, face_hy - d, outer_r)
 		var z: float = z_boundary + sag_total * (2.0 * float(u) - float(u) * float(u))
 		var ring := PackedVector3Array()
 		ring.resize(n)
 		for i in range(n):
 			ring[i] = Vector3(outline[i].x, outline[i].y, z)
-		main_rings.append(ring)
+		rings.append(ring)
+	# Tangent-continuous roundover rings (k=0 coincides with the band's outer ring).
 	for k in range(1, BEVEL_SEGS + 1):
-		var a := (float(k) / float(BEVEL_SEGS)) * PI * 0.5
-		var inset := bevel_w * (1.0 - sin(a))
-		var z: float = z_boundary - bevel_drop * (1.0 - cos(a))
-		var outline := _rounded_rect_outline(outer_hx - inset, outer_hy - inset, maxf(0.0008, outer_r - inset))
+		var phi := phi0 + (PI * 0.5 - phi0) * float(k) / float(BEVEL_SEGS)
+		var inset := bevel_w - arc_r * (sin(phi) - sin(phi0))
+		var z := z_boundary - arc_r * (cos(phi0) - cos(phi))
+		var outline := _rounded_rect_outline(outer_hx - inset, outer_hy - inset, outer_r)
 		var ring := PackedVector3Array()
 		ring.resize(n)
 		for i in range(n):
 			ring[i] = Vector3(outline[i].x, outline[i].y, z)
-		main_rings.append(ring)
-
-	var main_normals := _compute_ring_normals(main_rings)
-	var mesh := ArrayMesh.new()
-	_add_ring_surface(mesh, main_rings, main_normals, true)
-
-	# Side wall: outer silhouette from bevel rim down to the back face.
+		rings.append(ring)
+	# Side wall rings continue seamlessly down to the back plane in the same ring array,
+	# so normals across rim -> roundover -> side stay smooth without hard creases.
 	var outer_outline := _rounded_rect_outline(outer_hx, outer_hy, outer_r)
-	var side_z := [rim_z, z_back + (rim_z - z_back) * 0.42, z_back]
-	var side_rings: Array = []
-	for z in side_z:
+	for frac in [0.5, 0.0]:
+		var z: float = z_back + (rim_z - z_back) * float(frac)
 		var ring := PackedVector3Array()
 		ring.resize(n)
 		for i in range(n):
-			ring[i] = Vector3(outer_outline[i].x, outer_outline[i].y, float(z))
-		side_rings.append(ring)
-	var side_normals := _compute_ring_normals(side_rings)
-	_add_ring_surface(mesh, side_rings, side_normals, false)
+			ring[i] = Vector3(outer_outline[i].x, outer_outline[i].y, z)
+		rings.append(ring)
+
+	var main_normals := _compute_ring_normals(rings)
+	var mesh := ArrayMesh.new()
+	_add_ring_surface(mesh, rings, main_normals, true)
 
 	# Back face fan (closed mesh; only visible from behind).
 	var back_verts := PackedVector3Array()
@@ -365,15 +373,14 @@ func _rebuild_geometry(w: float, h: float, thick_param: float) -> void:
 		back_indices.append(i1)
 	_add_mesh_surface(mesh, back_verts, back_normals, back_indices, PackedVector2Array())
 
-	# Front center fan from the first face ring to the dome apex.
-	var center_z := z_boundary + sag_total
-	var center_v := Vector3(0.0, 0.0, center_z)
+	# Front center fan from the first face ring to the flat apex.
+	var center_v := Vector3(0.0, 0.0, z_boundary + sag_total)
 	var fan_verts := PackedVector3Array()
 	var fan_normals := PackedVector3Array()
 	var fan_indices := PackedInt32Array()
 	fan_verts.append(center_v)
 	fan_normals.append(Vector3(0.0, 0.0, 1.0))
-	var first_ring: PackedVector3Array = main_rings[0]
+	var first_ring: PackedVector3Array = rings[0]
 	var first_normals: PackedVector3Array = main_normals[0]
 	for i in range(n):
 		fan_verts.append(first_ring[i])
@@ -407,6 +414,7 @@ func _rebuild_geometry(w: float, h: float, thick_param: float) -> void:
 	_glass_mat.set_shader_parameter("u_panel_size", panel_uniform)
 	_glass_mat.set_shader_parameter("u_outer_half", outer_half)
 	_glass_mat.set_shader_parameter("u_corner_r", outer_r)
+	_glass_mat.set_shader_parameter("u_bevel_w", bevel_w)
 	_push_board_transform()
 	_push_hardware_uniforms()
 

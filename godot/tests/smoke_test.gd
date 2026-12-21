@@ -97,7 +97,12 @@ func _run() -> void:
 	_check(screen._glass_material.get_shader_parameter("u_env_map") == screen._white_texture, "cleared environment map rebinds the white placeholder")
 	# 3D cover-glass PBR renderer (opt-in; legacy 2D shader remains the library default)
 	_check(vc.get_cover_mode() == "2d" and not screen._cover3d.is_active(), "3D cover off by default (2D glass fallback stays default)")
-	_check(screen._cover3d._glass_mi.mesh != null and screen._cover3d._glass_mi.mesh.get_surface_count() == 4, "3D cover builds curved front/bevel, centre cap, side wall and back face")
+	_check(screen._cover3d._glass_mi.mesh != null and screen._cover3d._glass_mi.mesh.get_surface_count() == 3, "3D cover builds one seamless face/fillet/side shell, centre cap and back face")
+	var edge_bevel := float(screen._cover3d._glass_mat.get_shader_parameter("u_bevel_w"))
+	var edge_corner := float(screen._cover3d._glass_mat.get_shader_parameter("u_corner_r"))
+	var edge_w := (screen._cover3d._glass_mat.get_shader_parameter("u_panel_size") as Vector2).x
+	_check(edge_bevel > 0.0 and edge_bevel < edge_corner and edge_bevel / edge_w <= 0.013 and edge_corner / edge_w <= 0.02, "3D cover uses a slim roundover and small LED-style corner radius")
+	_check(is_equal_approx(float(screen._cover3d._glass_mat.get_shader_parameter("u_base_thickness")), 0.026), "3D glass slab uses slim 2.6% thickness")
 	_check(is_equal_approx(screen._cover3d._glass_mat.render_priority, 1.0), "3D glass material draws after the LED panel")
 	var glass_shader: Shader = screen._cover3d._glass_mat.shader
 	var has_refract := false
@@ -105,6 +110,7 @@ func _run() -> void:
 		if code.begins_with("vec2 trace_panel_uv("):
 			has_refract = true
 	_check(has_refract and glass_shader.code.contains("ggx_direct(") and glass_shader.code.contains("pow(1.0 - NdotV, 5.0)"), "3D shader keeps GGX + Schlick Fresnel + slab refraction")
+	_check(glass_shader.code.contains("u_bevel_w") and glass_shader.code.contains("frame_col") and glass_shader.code.contains("frit"), "3D shader adds dark edge frame + black silkscreen border")
 	vc.set_environment_map(env_tex, 30.0, 1.5)
 	vc.set_cover_mode("3d")
 	_check(vc.get_cover_mode() == "pbr3d" and screen._cover3d.is_active(), "set_cover_mode('3d') normalises to pbr3d and activates 3D viewport")
