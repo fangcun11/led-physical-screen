@@ -8,7 +8,7 @@ import {
   DEFAULT_HARDWARE, HARDWARE_SPEC, applyHardwarePatch, hardwareSpecForResolution,
 } from './hardware.js';
 import {
-  VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, CAM_FRAG,
+  VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, GLASS_FRAG, CAM_FRAG,
 } from './shaders/index.js';
 
 function clamp8(v) {
@@ -23,8 +23,10 @@ function clamp8(v) {
  *   Pass 1  driver IC / PWM / BCM / defects / thermal / rail / aging / burn-in / response → linear HDR emit
  *   Pass 2  highlight prefilter + downsample
  *   Pass 3  4-level separable Gaussian PSF (bloom)
- *   Pass 4  SMD RGB chip layout, assembly, mura, seams, view angle, bloom composite, glass, tone map
- *   Pass 5  optional photographed-screen ISP (AE / AWB / rolling PWM / glare)
+ *   Pass 4  SMD RGB chip layout, assembly, mura, seams, view angle, bloom composite → linear HDR panel (panelT)
+ *   Pass 5  cover glass optics: transmission/refraction, Fresnel reflection, double-surface ghosting,
+ *           AG haze, surface imperfections, absorption, bevel, exposure + tone map
+ *   Pass 6  optional photographed-screen ISP (AE / AWB / rolling PWM / glare)
  */
 export class LedScreen {
   constructor(canvas, options = {}) {
@@ -65,6 +67,7 @@ export class LedScreen {
       down: this._makeProgram(DOWN_FRAG),
       blur: this._makeProgram(BLUR_FRAG),
       present: this._makeProgram(PRESENT_FRAG),
+      glass: this._makeProgram(GLASS_FRAG),
       cam: this._makeProgram(CAM_FRAG),
     };
     this._initUniforms();
@@ -192,12 +195,13 @@ export class LedScreen {
       lh = Math.max(2, lh / 2);
     }
     this.viewT = null;
+    this.panelT = null;
   }
 
   _deleteRenderResources() {
     const gl = this.gl;
     if (!gl) return;
-    for (const target of [this.emitA, this.emitB]) {
+    for (const target of [this.emitA, this.emitB, this.viewT, this.panelT]) {
       if (!target) continue;
       gl.deleteFramebuffer(target.fbo);
       gl.deleteTexture(target.tex);
@@ -208,16 +212,13 @@ export class LedScreen {
         gl.deleteTexture(target.tex);
       }
     }
-    if (this.viewT) {
-      gl.deleteFramebuffer(this.viewT.fbo);
-      gl.deleteTexture(this.viewT.tex);
-    }
     for (const tex of [this.sceneTex, this.burnTex, this.modStateTex]) {
       if (tex) gl.deleteTexture(tex);
     }
     this.emitA = this.emitB = null;
     this.levels = [];
     this.viewT = null;
+    this.panelT = null;
     this.sceneTex = this.burnTex = this.modStateTex = null;
   }
 
@@ -258,7 +259,7 @@ export class LedScreen {
   }
 
   _initUniforms() {
-    const { emit: emitP, pre: preP, down: downP, blur: blurP, present: presentP, cam: camP } = this.programs;
+    const { emit: emitP, pre: preP, down: downP, blur: blurP, present: presentP, glass: glassP, cam: camP } = this.programs;
     this.UE = {
       scene: this._loc(emitP, 'uScene'), burn: this._loc(emitP, 'uBurn'), prev: this._loc(emitP, 'uPrevEmit'),
       heat: this._loc(emitP, 'uHeat'), grid: this._loc(emitP, 'uGrid'),
@@ -279,10 +280,18 @@ export class LedScreen {
       emit: this._loc(presentP, 'uEmit'), b1: this._loc(presentP, 'uB1'), b2: this._loc(presentP, 'uB2'),
       b3: this._loc(presentP, 'uB3'), b4: this._loc(presentP, 'uB4'), phys: this._loc(presentP, 'uPhys'),
       grid: this._loc(presentP, 'uGrid'),
-      hdr: this._loc(presentP, 'uHdrScale'), exp: this._loc(presentP, 'uExposure'), amb: this._loc(presentP, 'uAmbient'),
+      hdr: this._loc(presentP, 'uHdrScale'), amb: this._loc(presentP, 'uAmbient'),
       bloom: this._loc(presentP, 'uBloom'), ghost: this._loc(presentP, 'uGhost'), seam: this._loc(presentP, 'uSeam'),
       view: this._loc(presentP, 'uViewAngle'), tol: this._loc(presentP, 'uTolerance'),
-      assembly: this._loc(presentP, 'uAssembly'), mura: this._loc(presentP, 'uMura'), glass: this._loc(presentP, 'uGlass'),
+      assembly: this._loc(presentP, 'uAssembly'), mura: this._loc(presentP, 'uMura'),
+    };
+    this.UG = {
+      panel: this._loc(glassP, 'uPanel'), b3: this._loc(glassP, 'uB3'), b4: this._loc(glassP, 'uB4'),
+      phys: this._loc(glassP, 'uPhys'), grid: this._loc(glassP, 'uGrid'),
+      hdr: this._loc(glassP, 'uHdrScale'), exp: this._loc(glassP, 'uExposure'),
+      glass: this._loc(glassP, 'uGlass'), thickness: this._loc(glassP, 'uGlassThickness'),
+      rough: this._loc(glassP, 'uGlassRough'), reflect: this._loc(glassP, 'uGlassReflect'),
+      dirt: this._loc(glassP, 'uGlassDirt'), cam: this._loc(glassP, 'uCam'),
     };
     this.UC = {
       view: this._loc(camP, 'uView'), phys: this._loc(camP, 'uPhys'), time: this._loc(camP, 'uTime'),
@@ -342,6 +351,16 @@ export class LedScreen {
     }
     this.viewT = this._makeTarget(w, h);
     return this.viewT;
+  }
+
+  _ensurePanelT(w, h) {
+    if (this.panelT && this.panelT.w === w && this.panelT.h === h) return this.panelT;
+    if (this.panelT) {
+      this.gl.deleteFramebuffer(this.panelT.fbo);
+      this.gl.deleteTexture(this.panelT.tex);
+    }
+    this.panelT = this._makeTarget(w, h);
+    return this.panelT;
   }
 
   bindTex(unit, tex) {
@@ -409,8 +428,8 @@ export class LedScreen {
     const canvas = this.canvas;
     if (!canvas.width || !canvas.height) return;
 
-    const { emit: emitP, pre: preP, down: downP, blur: blurP, present: presentP, cam: camP } = this.programs;
-    const { UE, UP, UD, UB, UPR, UC } = this;
+    const { emit: emitP, pre: preP, down: downP, blur: blurP, present: presentP, glass: glassP, cam: camP } = this.programs;
+    const { UE, UP, UD, UB, UPR, UG, UC } = this;
     const HW = this.HW;
     const levels = this.levels;
 
@@ -512,11 +531,9 @@ export class LedScreen {
       this.drawFS();
     }
 
-    /* Pass 4: 灯珠物理成像 + 装配/Mura/盖板 + Bloom 合成 + 曝光/色域回转/色调映射 */
-    const useCam = HW.camera > 0.5 && HW.cameraStrength > 0.01;
-    let dstFbo = null;
-    if (useCam) dstFbo = this._ensureViewT(canvas.width, canvas.height).fbo;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo);
+    /* Pass 4: 灯珠物理成像 + 装配/Mura + Bloom 合成 → 纯面板线性 HDR（panelT） */
+    const panelT = this._ensurePanelT(canvas.width, canvas.height);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, panelT.fbo);
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.useProgram(presentP);
     this.bindTex(0, this.curEmit.tex);
@@ -532,7 +549,6 @@ export class LedScreen {
     gl.uniform2f(UPR.phys, canvas.width, canvas.height);
     gl.uniform2f(UPR.grid, this.width, this.height);
     gl.uniform1f(UPR.hdr, this.HDR_SCALE);
-    gl.uniform1f(UPR.exp, this.exposure);
     gl.uniform1f(UPR.amb, 0.55);
     gl.uniform1f(UPR.bloom, HW.bloom);
     gl.uniform1f(UPR.ghost, HW.ghosting);
@@ -541,10 +557,34 @@ export class LedScreen {
     gl.uniform1f(UPR.tol, HW.tolerance);
     gl.uniform1f(UPR.assembly, HW.assembly);
     gl.uniform1f(UPR.mura, HW.mura);
-    gl.uniform1f(UPR.glass, HW.glass);
     this.drawFS();
 
-    /* Pass 5（可选）: 拍屏模式 + 相机 ISP */
+    /* Pass 5: 独立盖板玻璃层（透射/折射/反射/重影/AG 雾度/表面瑕疵 → 曝光/色调映射） */
+    const useCam = HW.camera > 0.5 && HW.cameraStrength > 0.01;
+    let dstFbo = null;
+    if (useCam) dstFbo = this._ensureViewT(canvas.width, canvas.height).fbo;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.useProgram(glassP);
+    this.bindTex(0, panelT.tex);
+    this.bindTex(1, levels[2].a.tex);
+    this.bindTex(2, levels[3].a.tex);
+    gl.uniform1i(UG.panel, 0);
+    gl.uniform1i(UG.b3, 1);
+    gl.uniform1i(UG.b4, 2);
+    gl.uniform2f(UG.phys, canvas.width, canvas.height);
+    gl.uniform2f(UG.grid, this.width, this.height);
+    gl.uniform1f(UG.hdr, this.HDR_SCALE);
+    gl.uniform1f(UG.exp, this.exposure);
+    gl.uniform1f(UG.glass, HW.glass);
+    gl.uniform1f(UG.thickness, HW.glassThickness);
+    gl.uniform1f(UG.rough, HW.glassRough);
+    gl.uniform1f(UG.reflect, HW.glassReflect);
+    gl.uniform1f(UG.dirt, HW.glassDirt);
+    gl.uniform1f(UG.cam, useCam ? HW.cameraStrength : 0.0);
+    this.drawFS();
+
+    /* Pass 6（可选）: 拍屏模式 + 相机 ISP */
     if (useCam) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, canvas.width, canvas.height);

@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
-  VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, CAM_FRAG,
+  VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, GLASS_FRAG, CAM_FRAG,
 } from '../src/shaders/index.js';
 
 describe('shader sources', () => {
   it('all fragment shaders are GLSL ES 3.00', () => {
-    for (const [name, src] of Object.entries({ VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, CAM_FRAG })) {
+    for (const [name, src] of Object.entries({ VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, GLASS_FRAG, CAM_FRAG })) {
       expect(src.startsWith('#version 300 es'), name).toBe(true);
     }
   });
@@ -26,7 +26,14 @@ describe('shader sources', () => {
     expect(PRESENT_FRAG).toContain('uniform vec2 uGrid');
     expect(PRESENT_FRAG).not.toContain('const float GW');
     expect(PRESENT_FRAG).not.toContain('const float GH');
-    expect(PRESENT_FRAG).toContain('uniform float uGlass');
+    expect(PRESENT_FRAG).toContain('uniform float uHdrScale');
+    expect(PRESENT_FRAG).not.toContain('uniform float uGlass');
+    expect(PRESENT_FRAG).not.toContain('toneMap(');
+    expect(GLASS_FRAG).toContain('uniform sampler2D uPanel');
+    expect(GLASS_FRAG).toContain('uniform float uGlassThickness');
+    expect(GLASS_FRAG).toContain('uniform float uGlassRough');
+    expect(GLASS_FRAG).toContain('uniform float uGlassReflect');
+    expect(GLASS_FRAG).toContain('uniform float uGlassDirt');
     expect(CAM_FRAG).toContain('uniform vec3 uAWB');
   });
 });

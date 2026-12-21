@@ -35,6 +35,10 @@ export interface HardwareParams {
   assembly: number;
   mura: number;
   glass: number;
+  glassThickness: number;
+  glassRough: number;
+  glassReflect: number;
+  glassDirt: number;
   isp: number;
   hotAge: number;
 }
@@ -289,4 +293,5 @@ export const PRE_FRAG: string;
 export const DOWN_FRAG: string;
 export const BLUR_FRAG: string;
 export const PRESENT_FRAG: string;
+export const GLASS_FRAG: string;
 export const CAM_FRAG: string;

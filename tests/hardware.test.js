@@ -73,7 +73,7 @@ describe('applyHardwarePatch', () => {
 describe('parseHardwareQuery', () => {
   it('maps all legacy aliases and clamps exposure', () => {
     const res = parseHardwareQuery(
-      '?ir=0.5&ripple=1.4&pwmmode=1&delay=0.3&resp=45&assembly=0.8&mura=1.2&glass=0.7&isp=0.9&hotage=1&dead=8&view=4&exposure=2',
+      '?ir=0.5&ripple=1.4&pwmmode=1&delay=0.3&resp=45&assembly=0.8&mura=1.2&glass=0.7&gthick=1.5&grough=0.8&greflect=1.3&gdirt=0.6&isp=0.9&hotage=1&dead=8&view=4&exposure=2',
     );
     expect(res.view).toBe(1);
     expect(res.exposure).toBe(1.2);
@@ -86,6 +86,10 @@ describe('parseHardwareQuery', () => {
       assembly: 0.8,
       mura: 1.2,
       glass: 0.7,
+      glassThickness: 1.5,
+      glassRough: 0.8,
+      glassReflect: 1.3,
+      glassDirt: 0.6,
       isp: 0.9,
       hotAge: 1,
       deadPixels: 8,

@@ -40,7 +40,11 @@ export const DEFAULT_HARDWARE = Object.freeze({
   responseMs: 30,    // 灯珠响应时间常数（毫秒）
   assembly: 1,       // 模组装配错位 / 旋转 / 高度误差倍率
   mura: 1,           // 局部压痕 / Mura 亮度场倍率
-  glass: 1,          // 盖板玻璃重影 / AG 防眩雾度倍率
+  glass: 1,          // 盖板玻璃层总强度（0 = 直通）
+  glassThickness: 1, // 盖板玻璃厚度倍率（折射视差 / 双面重影 / 吸收 / 倒角）
+  glassRough: 1,     // AG 防眩表面粗糙度（雾度与散射）
+  glassReflect: 1,   // 环境反射强度（菲涅尔反射 / 柔光窗）
+  glassDirt: 0.4,    // 表面灰尘 / 细划痕 / 指纹油膜强度
   isp: 1,            // 相机 ISP 强度（AE/AWB / 锐化 / 色度抽样 / 眩光）
   hotAge: 0,         // 热点加速老化倍率（0 = 关闭，避免默认长时间停留后色衰）
 });
@@ -55,7 +59,8 @@ export const HARDWARE_SPEC = Object.freeze({
   agingHours: [0, 30000, 1], burnIn: [0, 2, 0], brightness: [0.1, 1, 0], dimMode: [0, 2, 1],
   camera: [0, 1, 1], cameraStrength: [0, 2, 0],
   irDrop: [0, 2, 0], ripple: [0, 2, 0], pwmMode: [0, 2, 1], driverDelay: [0, 2, 0], responseMs: [0, 150, 1],
-  assembly: [0, 2, 0], mura: [0, 2, 0], glass: [0, 2, 0], isp: [0, 2, 0], hotAge: [0, 2, 0],
+  assembly: [0, 2, 0], mura: [0, 2, 0], glass: [0, 2, 0], glassThickness: [0, 3, 0],
+  glassRough: [0, 2, 0], glassReflect: [0, 2, 0], glassDirt: [0, 2, 0], isp: [0, 2, 0], hotAge: [0, 2, 0],
 });
 
 /**
@@ -90,7 +95,8 @@ export const HARDWARE_QUERY_ALIASES = Object.freeze({
   scan: 'scanHz', low: 'lowDrive', age: 'agingHours', burn: 'burnIn', bright: 'brightness',
   dim: 'dimMode', camera: 'camera', cam: 'cameraStrength',
   ir: 'irDrop', ripple: 'ripple', pwmmode: 'pwmMode', delay: 'driverDelay', resp: 'responseMs',
-  assembly: 'assembly', mura: 'mura', glass: 'glass', isp: 'isp', hotage: 'hotAge',
+  assembly: 'assembly', mura: 'mura', glass: 'glass', gthick: 'glassThickness', grough: 'glassRough',
+  greflect: 'glassReflect', gdirt: 'glassDirt', isp: 'isp', hotage: 'hotAge',
 });
 
 /** Clamp + quantize one hardware value exactly like the prototype did. */

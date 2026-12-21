@@ -8,7 +8,6 @@ uniform sampler2D uB4;
 uniform vec2 uPhys;
 uniform vec2 uGrid;
 uniform float uHdrScale;
-uniform float uExposure;
 uniform float uAmbient;
 uniform float uBloom;
 uniform float uGhost;
@@ -17,7 +16,6 @@ uniform float uViewAngle;
 uniform float uTolerance;
 uniform float uAssembly;
 uniform float uMura;
-uniform float uGlass;
 out vec4 outColor;
 
 const mat3 SRGB2LED = mat3(
@@ -39,13 +37,6 @@ float hash21(vec2 p){
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
   return fract(p.x * p.y);
-}
-vec3 toSrgb(vec3 c){ return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)); }
-/* 高光柔性肩部：0.58 以下保持线性以守住背景色，之上平滑滚降到 1 */
-vec3 toneMap(vec3 x){
-  const float a = 0.58;
-  vec3 y = a + (1.0 - a) * (1.0 - exp(-(max(x, vec3(a)) - a) / (1.0 - a)));
-  return mix(x, y, step(vec3(a), x));
 }
 
 void main(){
@@ -192,17 +183,6 @@ void main(){
   colLed *= 1.0 - 0.15 * seam;
 
   vec3 linSrgb = max(LED2SRGB * colLed, 0.0);
-  vec3 mapped = toneMap(linSrgb * uExposure);
-
-  /* 盖板玻璃重影 + AG 防眩雾度：双层玻璃反射出偏移的次级像，粗化表面产生大角度散射 */
-  float glassK = clamp(uGlass, 0.0, 2.0);
-  if (glassK > 0.001) {
-    vec2 guv = (gp + vec2(0.90, 0.48) * glassK) / uGrid;
-    vec3 gRad = texture(uEmit, guv).rgb * uHdrScale;
-    vec3 gLin = max(LED2SRGB * gRad, 0.0) * uExposure * 0.052 * glassK;
-    mapped += gLin;
-    vec3 haze = (texture(uB3, uvCell).rgb * 0.45 + texture(uB4, uvCell).rgb * 0.55) * uHdrScale;
-    mapped += max(LED2SRGB * haze, 0.0) * uExposure * 0.055 * glassK * (1.0 + 0.8 * a2);
-  }
-  outColor = vec4(pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+  /* 只输出线性 HDR 面板光（按 HDR_SCALE 编码存储），曝光 / 盖板玻璃层 / 色调映射在 GLASS Pass 完成 */
+  outColor = vec4(linSrgb / uHdrScale, 1.0);
 }`;

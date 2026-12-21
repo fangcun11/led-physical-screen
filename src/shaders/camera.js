@@ -109,9 +109,7 @@ void main(){
   float qn = hash21(floor(gl_FragCoord.xy / blkPx) + floor(uTime * 12.0) * 3.7) - 0.5;
   col += qn * 0.011 * ip * smoothstep(0.04, 0.55, lumC);
 
-  /* 防眩玻璃斜向反光 + 传感器颗粒 */
-  float sheen = 1.0 - smoothstep(0.0, 0.55, abs(uv0.x - 0.25 + (uv0.y - 0.75) * 0.55));
-  col += vec3(0.016, 0.022, 0.038) * sheen * cam;
+  /* 盖板玻璃反光已统一由 GLASS Pass 处理，这里只保留传感器颗粒 */
   float gr = hash21(gl_FragCoord.xy + floor(uTime * 30.0) * 7.31);
   col += (gr - 0.5) * 0.018 * ip;
 

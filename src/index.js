@@ -43,5 +43,6 @@ export {
   DOWN_FRAG,
   BLUR_FRAG,
   PRESENT_FRAG,
+  GLASS_FRAG,
   CAM_FRAG,
 } from './shaders/index.js';

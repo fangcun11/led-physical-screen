@@ -2,7 +2,7 @@
 
 [![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue.svg)](./LICENSE)
 
-用 **WebGL2** 从物理特性上模拟一块低分辨率 RGB LED 点阵屏（默认 **128×256**，支持多分辨率）：输入是逻辑分辨率的 8-bit RGBA 驱动缓冲（1 格 = 1 颗 SMD 三合一灯珠），输出是有真实像素颗粒、发光串扰、模组拼缝、视角衰减、电源压降、热场、老化与拍屏伪影的 LED 面板；同时提供独立的 `TouchPanel` 触摸接口，把指针事件映射成逻辑屏幕坐标和触摸手势。
+用 **WebGL2** 从物理特性上模拟一块低分辨率 RGB LED 点阵屏（默认 **128×256**，支持多分辨率）：输入是逻辑分辨率的 8-bit RGBA 驱动缓冲（1 格 = 1 颗 SMD 三合一灯珠），输出是有真实像素颗粒、发光串扰、模组拼缝、视角衰减、电源压降、热场、老化、完整盖板玻璃层与拍屏伪影的 LED 面板；同时提供独立的 `TouchPanel` 触摸接口，把指针事件映射成逻辑屏幕坐标和触摸手势。
 
 本项目从单文件原型重构而来，保留原有画面与全部物理特性，并拆分为可复用引擎模块 + 演示页面 + 自动化测试。
 
@@ -15,7 +15,8 @@
 - 每格一颗 SMD 三合一灯珠：横向 R / G / B 三枚独立芯片 + 黑色支架/封装，不是整格单色 RGB 方块
 - HDR 线性发光场（支持 `RGBA16F` 半浮点，不支持时退回 8-bit ×4 线性存储），4 级可分离高斯 PSF Bloom
 - 真实宽色域校准、逐颗灯珠/模组制造公差、32×32 模组拼缝
-- 视角衰减、盖板玻璃重影、AG 防眩雾度、装配错位/旋转/高度误差、压痕 Mura 亮度场
+- 视角衰减、完整盖板玻璃层、装配错位/旋转/高度误差、压痕 Mura 亮度场
+- 完整盖板玻璃层（独立 `GLASS` Pass）：折射视差与轻微色散、Beer-Lambert 青绿吸收、Schlick 菲涅尔环境反射、前后表面双面重影、AG 防眩雾度、灰尘/细划痕/指纹油膜、玻璃边缘倒角高光；拍屏反光合并进同一玻璃层
 - 拍屏模式：相机 AE/AWB、PWM 条带、滚动快门、ISP 锐化/色度抽样/眩光
 
 **驱动与硬件非理想性**
@@ -74,13 +75,14 @@ npm run preview  # 预览 dist/
 │   ├── index.d.ts             # TypeScript 类型声明
 │   ├── constants.js           # 默认分辨率、模组尺寸、分辨率校验/预设、调色板、视图枚举
 │   ├── hardware.js            # 硬件参数默认值、范围、按分辨率缩放、URL 参数解析
-│   ├── LedScreen.js           # WebGL2 物理仿真引擎（5 个渲染 Pass + 动态状态）
+│   ├── LedScreen.js           # WebGL2 物理仿真引擎（6 个渲染 Pass + 动态状态）
 │   ├── shaders/
 │   │   ├── vertex.js
 │   │   ├── emit.js            # Pass 1: 驱动/校准/BCM/缺陷/热/电源/老化/拖尾 → HDR
 │   │   ├── preprocess.js      # Pass 2–3: 高光降采样 + 4 级 PSF
-│   │   ├── present.js         # Pass 4: 灯珠成像 / 装配 / Mura / 盖板 / 色调映射
-│   │   └── camera.js          # Pass 5: 拍屏 + 相机 ISP
+│   │   ├── present.js         # Pass 4: 灯珠成像 / 装配 / Mura / Bloom → 线性 HDR 面板
+│   │   ├── glass.js           # Pass 5: 独立盖板玻璃层 + 曝光 / 色调映射
+│   │   └── camera.js          # Pass 6: 拍屏 + 相机 ISP
 │   ├── driver/
 │   │   ├── dotFont.js         # 1-bit 点阵字体烘焙
 │   │   └── SceneBuffer.js     # 当前分辨率的驱动缓冲绘制封装
@@ -304,7 +306,8 @@ touch.on('longPress', () => {
 | 热/电源 | `thermal=1`、`heatTau=5.5`、`irDrop=1`、`ripple=1`、`hotAge=0` |
 | 缺陷 | `deadPixels=0`、`weakPixels=0`、`stuckPixels=0`、`blinkPixels=0`、`deadClusters=0`、`deadRows=0`、`deadCols=0`、`moduleFail=0` |
 | 老化/残影 | `agingHours=0`、`burnIn=0` |
-| 光学/结构 | `seam=1`、`assembly=1`、`mura=1`、`bloom=1`、`viewAngle=1`、`glass=1` |
+| 光学/结构 | `seam=1`、`assembly=1`、`mura=1`、`bloom=1`、`viewAngle=1` |
+| 盖板玻璃 | `glass=1`（总强度，0 直通）、`glassThickness=1`、`glassRough=1`、`glassReflect=1`、`glassDirt=0.4` |
 | 拍屏 | `camera=0`、`cameraStrength=1`、`isp=1` |
 
 URL 查询参数使用兼容原型的短别名，例如：
@@ -313,7 +316,9 @@ URL 查询参数使用兼容原型的短别名，例如：
 ?view=2&dead=8&weak=6&scan=0&ir=0.6&ripple=1.2&pwmmode=1&camera=1&isp=0.9&exposure=0.5
 ```
 
-完整别名表见 `HARDWARE_QUERY_ALIASES`（`dead/weak/stuck/blink/clusters/rows/cols/modfail/tol/seam/bloom/ghost/thermal/heattau/angle/driver/pwm/pwmfreq/scan/low/age/burn/bright/dim/camera/cam/ir/ripple/pwmmode/delay/resp/assembly/mura/glass/isp/hotage`）。
+完整别名表见 `HARDWARE_QUERY_ALIASES`（`dead/weak/stuck/blink/clusters/rows/cols/modfail/tol/seam/bloom/ghost/thermal/heattau/angle/driver/pwm/pwmfreq/scan/low/age/burn/bright/dim/camera/cam/ir/ripple/pwmmode/delay/resp/assembly/mura/glass/gthick/grough/greflect/gdirt/isp/hotage`）。
+
+玻璃分项参数示例：`?glass=1&gthick=2.5&grough=1.5&greflect=1.8&gdirt=1.2`。`glass=0` 时玻璃层直通，只保留曝光与色调映射。
 
 分辨率使用单独的 `res` 参数（`WIDTHxHEIGHT`，支持 `x`/`X`/`×`），例如：
 
@@ -331,21 +336,45 @@ URL 查询参数使用兼容原型的短别名，例如：
 - 面板顶部“逻辑分辨率”：切换 `64×128` / `128×128` / `128×256` / `256×256` / `256×512`，同时更新 URL `?res=`
 - `window.__led`：调试接口，保留原型的 `getState()` / `setHardware()` / `setPos()` / `setView()` / `setExposure()` / `setCamera()` / `clearBurnIn()` / `openPanel()` 等方法，并新增 `getResolution()` / `setResolution('256x256')`
 
+## 盖板玻璃层
+
+画面先由 `PRESENT` 渲染成线性 HDR 面板光并写入离屏 `panelT`（优先 `RGBA16F`，不可用时退回 `RGBA8` ×4 缩放存储），随后由独立的 `GLASS` Pass 完成盖板玻璃与最终曝光/色调映射：
+
+1. **透射与折射**：按屏幕视角与 `glassThickness` 偏移面板采样，带轻微 RGB 色散；Beer-Lambert 吸收让厚玻璃和边缘略偏青绿
+2. **菲涅尔反射**：Schlick 近似（F0 = 0.04），反射程序化暗室环境（渐变 + 主斜向柔光窗 + 辅助灯带），`glassRough` 会软化反射边缘
+3. **双面重影**：前表面清晰反射 + 后表面偏移且略虚的反射；面板内部反射形成随厚度/视角变化的次级像，带轻微色散彩边
+4. **AG 防眩雾度**：复用 Bloom 的 B3/B4 大角散射并叠加微表面扰动，强度随粗糙度与屏幕视角变化
+5. **表面瑕疵**：程序化灰尘颗粒、细划痕、指纹/油膜低频斑；遮挡面板光并调制反射与散射
+6. **玻璃边缘**：倒角压暗、更长的吸收路径与细窄边缘高光
+7. **拍屏联动**：原 `CAM` 里写死的斜向玻璃反光合并进本 Pass；开启拍屏时 `GLASS` 写入 `viewT`，由 `CAM` 继续做相机 AE/AWB、PWM 条带、滚动快门与 ISP
+
+| 参数 | 默认 | 范围 | 说明 |
+| --- | --- | --- | --- |
+| `glass` | `1` | 0~2 | 玻璃层总强度；`0` 时直通（只做曝光/色调映射） |
+| `glassThickness` | `1` | 0~3 | 厚度倍率：折射视差、色散、重影偏移、吸收与倒角 |
+| `glassRough` | `1` | 0~2 | AG 表面粗糙度：雾度散射、环境反射软化、重影对比 |
+| `glassReflect` | `1` | 0~2 | 环境反射强度（柔光窗反射）；拍屏模式下随 `cameraStrength` 增强 |
+| `glassDirt` | `0.4` | 0~2 | 灰尘 / 细划痕 / 指纹油膜强度；`0` 完全干净 |
+
+所有参数都支持 `led.setHardware()`、光学参数面板与 URL 别名（`gthick` / `grough` / `greflect` / `gdirt`）。`GLASS_FRAG` 同样从公共入口导出，便于二次开发或移植。
+
 ## 渲染管线
 
-每次渲染由 5 个 Pass 组成：
+每次渲染由 6 个 Pass 组成（`CAM` 可选）：
 
 1. **EMIT**（`width×height`，HDR）：驱动 IC 误差、PWM/BCM/打散调制、缺陷、热场与 IR 压降、老化、烧屏、响应拖尾、行串扰 → 线性发光场；网格尺寸通过 `uGrid`、模组列数通过 `uModCols`、模组状态通过 `uModState` 纹理传入
 2. **PRE**（`width/2 × height/2`）：高光阈值提取 + 降采样
 3. **BLUR**（`width/2 × height/2` 逐级缩小，共 4 级）：可分离高斯 PSF 模拟封装/盖板/镜头溢光
-4. **PRESENT**（输出分辨率）：SMD 三芯片几何、装配误差、Mura、模组拼缝、视角、Bloom 合成、玻璃重影、色域回转与色调映射
-5. **CAM**（可选）：拍屏模式下的 AE/AWB、滚动 PWM 条带、电源纹波、色度抽样与眩光
+4. **PRESENT**（输出分辨率 → `panelT`）：SMD 三芯片几何、装配误差、Mura、模组拼缝、视角、Bloom 合成与色域回转，只输出线性 HDR 面板光
+5. **GLASS**（输出分辨率 → 画布或 `viewT`）：完整盖板玻璃层（折射/吸收/菲涅尔反射/双面重影/AG 雾度/表面瑕疵/边缘倒角），最后统一做曝光、色调映射与 gamma
+6. **CAM**（可选）：采样 `viewT`，完成拍屏模式下的 AE/AWB、滚动 PWM 条带、电源纹波、色度抽样与眩光
 
 动态状态在 CPU 侧维护（`modsX×modsY` 模组热场、电源负载/压降、扫频相位、烧屏缓冲、相机 ISP），只在物理事件需要时重绘（行扫描、BCM、拍屏、闪烁、热漂、纹波、拖尾等），静态画面不会持续占用 GPU。
 
 ## 工程化与回归保护
 
-- `npm test`：48 个单元测试，覆盖硬件默认值/钳制/URL 参数（含 `res`）、多分辨率常量/校验/预设、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制与缩放、演示场景多分辨率适配、着色器关键回归点与分辨率 uniform、TouchPanel 坐标映射/多指/手势/合成输入/分辨率同步
+- `npm test`：54 个单元测试（8 个测试文件），覆盖硬件默认值/钳制/URL 参数（含 `res` 与玻璃分项）、多分辨率常量/校验/预设、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制与缩放、演示场景多分辨率适配、着色器关键回归点与分辨率 uniform、独立 GLASS Pass 契约与玻璃参数、TouchPanel 坐标映射/多指/手势/合成输入/分辨率同步
+- `tests/glass.test.js`：验证盖板玻璃默认值/范围/URL 别名/钳制，以及 `PRESENT` 只输出线性 HDR、`GLASS` 包含全部物理阶段和 `glass=0` 直通、`CAM` 不再写死旧斜向反光
 - `tests/resolution.test.js`：验证 32 倍数校验、模组数上限、预设表与 `parseResolution()` 格式
 - `tests/demoScenes.test.js`：验证五种预设及任意合法分辨率下三个演示场景均可绘制并填满缓冲
 - `tests/touchPanel.test.js`：验证逻辑坐标换算与边界钳制、`setResolution()` 后的映射更新、主触点手势、移动取消、长按/双击时序、`inject()` 与 `dispose()` 清理
