@@ -121,9 +121,12 @@ describe('glass pass shader contract', () => {
       'uniform float uDaylightTemp;',
       'uniform float uDaylightAngle;',
       'vec3 daylightTint(float kelvin)',
-      'vec3 daylightEnv(vec2 p, float rough, vec3 tint, vec2 dir)',
-      'daylightEnv(envP, rough, dayTint, dayDir) * dayK',
-      'daylightEnv(eb1, rough + 0.35, dayTint, dayDir) * dayK',
+      'vec3 daylightEnv(vec2 p, float rough, vec3 tint, vec2 dir, float aspect)',
+      'float sdRoundBox(vec2 p, vec2 b, float r)',
+      'daylightEnv(envP, rough, dayTint, dayDir, aspect) * dayK',
+      'daylightEnv(eb1, rough + 0.35, dayTint, dayDir, aspect) * dayK',
+      'col += tint * inWin * (pane * 5.60 + core * 0.90);',
+      '1.0 - 0.62 * bar',
       'dirtScatter += dayTint * dayK',
       'vec3 veilLin = dayTint * dayK',
       'edgeGlow += dayTint * edgeLine * thick * dayK',
@@ -133,8 +136,9 @@ describe('glass pass shader contract', () => {
       expect(GLASS_FRAG, term).toContain(term);
     }
     expect(GLASS_FRAG).toContain('vec2 dayDir = vec2(cos(dayRad), sin(dayRad));');
-    expect(GLASS_FRAG).toContain('vec3(1.00, 0.76, 0.55)');
-    expect(GLASS_FRAG).toContain('vec3(0.84, 0.93, 1.00)');
+    expect(GLASS_FRAG).toContain('vec3(1.00, 0.50, 0.20)');
+    expect(GLASS_FRAG).toContain('vec3(0.56, 0.75, 1.00)');
+    expect(GLASS_FRAG).toContain('smoothstep(4500.0, 5600.0, kelvin)');
   });
 
   it('applies cover-glass parallax analytically in PRESENT to avoid high-resolution moire stripes', () => {

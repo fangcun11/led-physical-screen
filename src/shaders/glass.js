@@ -51,39 +51,52 @@ vec3 toneMap(vec3 x){
 
 /* 自然光色温 → 归一化线性 RGB（按亮度归一，强度由 uDaylight 单独控制） */
 vec3 daylightTint(float kelvin){
-  float t = clamp((kelvin - 2500.0) / 6500.0, 0.0, 1.0);
-  vec3 c = mix(vec3(1.00, 0.76, 0.55), vec3(1.00, 0.97, 0.93), smoothstep(0.0, 0.48, t));
-  c = mix(c, vec3(0.96, 0.985, 1.00), smoothstep(0.48, 0.62, t));
-  c = mix(c, vec3(0.84, 0.93, 1.00), smoothstep(0.62, 1.0, t));
+  vec3 c = mix(vec3(1.00, 0.50, 0.20), vec3(1.00, 0.68, 0.38), smoothstep(2500.0, 3500.0, kelvin));
+  c = mix(c, vec3(1.00, 0.84, 0.65), smoothstep(3500.0, 4500.0, kelvin));
+  c = mix(c, vec3(1.00, 1.00, 1.00), smoothstep(4500.0, 5600.0, kelvin));
+  c = mix(c, vec3(0.80, 0.89, 1.00), smoothstep(5600.0, 7000.0, kelvin));
+  c = mix(c, vec3(0.56, 0.75, 1.00), smoothstep(7000.0, 9000.0, kelvin));
   float lum = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.001);
   return c / lum;
 }
 
-/* 自然光环境：天空/窗口漫射渐变 + 沿光源方向的柔和窗光斑。
-   p 是以屏幕高度为 1 的居中物理坐标；rough 越高，AG 雾面把方向光斑摊得越宽、峰值越低。 */
-vec3 daylightEnv(vec2 p, float rough, vec3 tint, vec2 dir){
-  vec2 perp = vec2(-dir.y, dir.x);
+float sdRoundBox(vec2 p, vec2 b, float r){
+  vec2 q = abs(p) - b + r;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+/* 自然光环境：天空/墙面漫射 + 窗外天空的明亮窗面反射。
+   窗面保持现实中的竖直/水平方向，只随光源方向在屏面上移动；rough 越高，AG 雾面把窗框和云层边缘摊得越糊。 */
+vec3 daylightEnv(vec2 p, float rough, vec3 tint, vec2 dir, float aspect){
   float along = dot(p, dir);
 
   /* 来自光源方向的天空漫射渐变 */
-  float skyFall = 0.50 + 0.50 * smoothstep(-0.55, 0.60, along);
-  float heightFall = 0.78 + 0.22 * smoothstep(-0.55, 0.55, p.y);
-  vec3 col = tint * (0.052 * (1.0 + 0.35 * rough) * skyFall * heightFall);
+  float skyFall = 0.36 + 0.64 * smoothstep(-0.55, 0.60, along);
+  float heightFall = 0.82 + 0.18 * smoothstep(-0.55, 0.55, p.y);
+  vec3 col = tint * (0.036 * (1.0 + 0.35 * rough) * skyFall * heightFall);
 
-  /* 柔和方向光斑（前/后表面用不同 p 与 rough 采样，自然形成视差重影） */
-  float spread = 1.0 + 0.30 * rough;
-  vec2 q = p - dir * 0.18;
-  float qa = dot(q, dir);
-  float qc = dot(q, perp);
-  float g1 = (qa * qa) / (0.070 * spread * 0.070 * spread) + (qc * qc) / (0.21 * spread * 0.21 * spread);
-  float g2 = (qa * qa) / (0.032 * spread * 0.032 * spread) + (qc * qc) / (0.11 * spread * 0.11 * spread);
-  float peakK = 1.0 / (0.58 + 0.42 * spread);
-  col += tint * (exp(-g1) * 1.50 + exp(-g2) * 0.85) * peakK;
+  /* 窗面位置随光源方向移动，矩形本身保持竖直/水平 */
+  vec2 center = dir * 0.185;
+  vec2 q = p - center;
+  vec2 halfSize = vec2(0.125, 0.200);
+  float soft = 0.006 + 0.022 * rough;
+  float d = sdRoundBox(q, halfSize, 0.012);
+  float inWin = 1.0 - smoothstep(-soft, soft, d);
+  float halo = 1.0 - smoothstep(0.0, soft * 2.5 + 0.025, max(d, 0.0));
 
-  /* 斜向窗光带的柔和散射，随光源方向旋转 */
-  float band = abs(qa - 0.08 * qc);
-  float w = (0.026 + 0.038 * rough) * spread;
-  col += tint * (1.0 - smoothstep(w * 0.35, w * 1.8, band)) * 0.48 * peakK;
+  /* 天空渐变 + 云层缓变 + 深色十字窗棂（rough 会柔化窗棂） */
+  float skyUp = 0.86 + 0.14 * smoothstep(-0.35, 0.45, p.y);
+  float cloud = 0.88 + 0.24 * fbm2(vec2(p.x / aspect * 2.6 + 5.2, p.y * 2.4 + 1.3));
+  float barW = 0.005 + 0.008 * rough;
+  float bar = max(
+    1.0 - smoothstep(barW * 0.50, barW, abs(q.x - 0.006)),
+    1.0 - smoothstep(barW * 0.50, barW, abs(q.y - 0.026))
+  );
+  float pane = max(skyUp * cloud * (1.0 - 0.62 * bar), 0.0);
+  float core = exp(-(q.x * q.x / 0.030 + q.y * q.y / 0.075));
+
+  col += tint * inWin * (pane * 5.60 + core * 0.90);
+  col += tint * halo * halo * 0.12;
   return max(col, 0.0);
 }
 
@@ -241,14 +254,14 @@ void main(){
 
   /* 环境反射：前表面清晰像 + 后表面较虚、偏移的重影像；自然光与暗室环境相加 */
   vec2 envP = p + tilt * (0.008 * thickGlass);
-  vec3 envFront = envRadiance(envP, rough) + daylightEnv(envP, rough, dayTint, dayDir) * dayK;
+  vec3 envFront = envRadiance(envP, rough) + daylightEnv(envP, rough, dayTint, dayDir, aspect) * dayK;
   vec2 backOff = vec2(1.25, 0.72) * cellP * thick * (0.55 + 0.45 * glassK);
   vec2 envBp = envP + backOff + tilt * (0.009 * thickGlass);
   vec2 eb1 = envBp + vec2(0.006, 0.003) * rough;
   vec2 eb2 = envBp - vec2(0.006, 0.003) * rough;
   vec3 envBack = 0.5 * (
-    envRadiance(eb1, rough + 0.35) + daylightEnv(eb1, rough + 0.35, dayTint, dayDir) * dayK +
-    envRadiance(eb2, rough + 0.35) + daylightEnv(eb2, rough + 0.35, dayTint, dayDir) * dayK
+    envRadiance(eb1, rough + 0.35) + daylightEnv(eb1, rough + 0.35, dayTint, dayDir, aspect) * dayK +
+    envRadiance(eb2, rough + 0.35) + daylightEnv(eb2, rough + 0.35, dayTint, dayDir, aspect) * dayK
   );
   vec3 envCol = envFront + 0.46 * envBack * vec3(0.93, 0.97, 1.02);
   float reflGain = reflectK * glassK * fresnel * (1.0 + 0.55 * camK);
@@ -261,7 +274,7 @@ void main(){
                * (1.0 + 0.25 * reflectK);
 
   /* 自然光透入后的面纱眩光 / 黑位抬升：强光下屏幕对比度下降 */
-  vec3 veilLin = dayTint * dayK * (0.006 + 0.012 * rough)
+  vec3 veilLin = dayTint * dayK * (0.004 + 0.007 * rough)
                * (1.0 + 0.35 * smudge * dirtK) * (1.0 + 0.15 * camK);
 
   /* 双面重影：偏移随玻璃厚度与视角变化，轻微色散形成彩色边 */
