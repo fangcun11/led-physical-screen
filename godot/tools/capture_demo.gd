@@ -2,7 +2,7 @@ extends SceneTree
 
 const Hardware = preload("res://addons/led_physical_screen/led_hardware.gd")
 ## Renders the demo scene and saves the root viewport to a PNG for visual verification.
-## Usage: xvfb-run -a godot --path godot --rendering-driver opengl3 --script res://tools/capture_demo.gd -- --out=/tmp/godot_demo.png [--daylight=0.8] [--glass=0] [--res=256x256] [--dead=12] [--frames=45]
+## Usage: xvfb-run -a godot --path godot --rendering-driver opengl3 --script res://tools/capture_demo.gd -- --out=/tmp/godot_demo.png [--daylight=0.8] [--glass=0] [--res=256x256] [--dead=12] [--frames=45] [--camera=1] [--burn=1] [--hot-age=1] [--pwm-mode=1] [--scan-hz=0] [--thermal=1]
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -48,30 +48,8 @@ func _run() -> void:
 				scene._res_picker.select(i)
 				scene._on_resolution_selected(i)
 				break
-	if hw_patch.has("daylight"):
-		scene._daylight_slider.value = float(hw_patch["daylight"])
-	if hw_patch.has("deadPixels"):
-		scene._dead_slider.value = float(hw_patch["deadPixels"])
-	if hw_patch.has("glass"):
-		var glass_on: bool = float(hw_patch["glass"]) > 0.0
-		scene._glass_toggle.button_pressed = glass_on
-		scene._on_glass_toggled(glass_on)
-	if hw_patch.has("camera") and scene.get("_camera_toggle") != null:
-		var cam_on: bool = int(hw_patch["camera"]) > 0
-		scene._camera_toggle.button_pressed = cam_on
-		scene._on_camera_toggled(cam_on)
-	if scene._screen != null and not hw_patch.is_empty():
-		var patch: Dictionary = hw_patch.duplicate()
-		if patch.has("daylight"):
-			patch.erase("daylight")
-		if patch.has("glass"):
-			patch.erase("glass")
-		if patch.has("deadPixels"):
-			patch.erase("deadPixels")
-		if patch.has("camera"):
-			patch.erase("camera")
-		if not patch.is_empty():
-			scene._screen.set_hardware(patch)
+	for key in hw_patch.keys():
+		scene.set_hardware_field(str(key), hw_patch[key])
 	for i in range(frames):
 		await process_frame
 	await RenderingServer.frame_post_draw

@@ -1,26 +1,88 @@
 extends Control
 ## Godot demo for LedVirtualCanvas: animated CanvasItem drawing -> virtual SubViewport -> LED + glass.
+## Right-side hardware panel mirrors the Web demo: 43 parameters in 3 tabs, Chinese labels.
 
 const VirtualCanvasScript = preload("res://addons/led_physical_screen/led_virtual_canvas.gd")
 const Hardware = preload("res://addons/led_physical_screen/led_hardware.gd")
+const UI_FONT_PATH := "res://demo/assets/ui_font.ttf"
+
+const PRESET_LABELS := ["64×128", "128×128", "128×256（默认）", "256×256", "256×512"]
+
+const HW_TABS := [
+	{"id": "drive", "label": "驱动"},
+	{"id": "fault", "label": "缺陷"},
+	{"id": "optics", "label": "光学 / 拍屏"},
+]
+
+const HW_FIELDS := [
+	# 驱动
+	{"key": "pwmBits", "tab": "drive", "label": "PWM 灰度位深", "min": 6.0, "max": 14.0, "step": 1.0, "unit": "bit"},
+	{"key": "pwmFreq", "tab": "drive", "label": "PWM 调光频率", "min": 120.0, "max": 720.0, "step": 20.0, "unit": "Hz"},
+	{"key": "scanHz", "tab": "drive", "label": "行扫描刷新率", "min": 0.0, "max": 60.0, "step": 2.0, "unit": "Hz"},
+	{"key": "driverIC", "tab": "drive", "label": "驱动 IC 误差", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "brightness", "tab": "drive", "label": "系统亮度", "min": 0.1, "max": 1.0, "step": 0.05, "unit": "%"},
+	{"key": "dimMode", "tab": "drive", "label": "调光方式", "kind": "select", "options": ["电流模拟", "PWM", "混合"]},
+	{"key": "pwmMode", "tab": "drive", "label": "灰阶驱动方式", "kind": "select", "options": ["普通 PWM", "BCM 子场扫描", "打散 PWM"]},
+	{"key": "thermal", "tab": "drive", "label": "动态热 / 压降", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "heatTau", "tab": "drive", "label": "热时间常数", "min": 0.5, "max": 20.0, "step": 0.5, "unit": "s"},
+	{"key": "irDrop", "tab": "drive", "label": "供电 IR 压降", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "ripple", "tab": "drive", "label": "DC-DC 电源纹波", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "driverDelay", "tab": "drive", "label": "行驱动传播延迟", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "responseMs", "tab": "drive", "label": "灯珠响应拖尾", "min": 0.0, "max": 150.0, "step": 5.0, "unit": "ms"},
+	{"key": "ghosting", "tab": "drive", "label": "行列串扰余辉", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "lowDrive", "tab": "drive", "label": "低电流漂移", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	# 缺陷
+	{"key": "deadPixels", "tab": "fault", "label": "坏点子像素", "min": 0.0, "max": 128.0, "step": 2.0, "unit": "颗"},
+	{"key": "weakPixels", "tab": "fault", "label": "弱灯子像素", "min": 0.0, "max": 192.0, "step": 4.0, "unit": "颗"},
+	{"key": "stuckPixels", "tab": "fault", "label": "常亮子像素", "min": 0.0, "max": 96.0, "step": 2.0, "unit": "颗"},
+	{"key": "blinkPixels", "tab": "fault", "label": "闪烁子像素", "min": 0.0, "max": 96.0, "step": 2.0, "unit": "颗"},
+	{"key": "deadClusters", "tab": "fault", "label": "坏点簇", "min": 0.0, "max": 12.0, "step": 1.0, "unit": "簇"},
+	{"key": "deadRows", "tab": "fault", "label": "失效整行", "min": 0.0, "max": 4.0, "step": 1.0, "unit": "行"},
+	{"key": "deadCols", "tab": "fault", "label": "失效整列", "min": 0.0, "max": 4.0, "step": 1.0, "unit": "列"},
+	{"key": "moduleFail", "tab": "fault", "label": "失效模组", "min": 0.0, "max": 4.0, "step": 1.0, "unit": "块"},
+	{"key": "burnIn", "tab": "fault", "label": "烧屏残影速率", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "hotAge", "tab": "fault", "label": "热点加速老化", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	# 光学 / 拍屏
+	{"key": "tolerance", "tab": "optics", "label": "逐颗 / 模组公差", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "seam", "tab": "optics", "label": "模组拼缝", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "assembly", "tab": "optics", "label": "模组装配误差", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "mura", "tab": "optics", "label": "压痕 / Mura 亮度场", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "bloom", "tab": "optics", "label": "HDR Bloom", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "viewAngle", "tab": "optics", "label": "视角衰减", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "glass", "tab": "optics", "label": "盖板玻璃层强度", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "glassThickness", "tab": "optics", "label": "玻璃厚度 / 重影偏移", "min": 0.0, "max": 3.0, "step": 0.1, "unit": "×"},
+	{"key": "glassRough", "tab": "optics", "label": "AG 表面粗糙度", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "glassReflect", "tab": "optics", "label": "玻璃环境反射", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "glassDirt", "tab": "optics", "label": "玻璃灰尘 / 划痕 / 指纹", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "daylight", "tab": "optics", "label": "自然光强度", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "daylightTemp", "tab": "optics", "label": "自然光色温", "min": 2500.0, "max": 9000.0, "step": 100.0, "unit": "K"},
+	{"key": "daylightAngle", "tab": "optics", "label": "自然光方向", "min": 0.0, "max": 360.0, "step": 5.0, "unit": "°"},
+	{"key": "agingHours", "tab": "optics", "label": "老化时长", "min": 0.0, "max": 30000.0, "step": 500.0, "unit": "h"},
+	{"key": "camera", "tab": "optics", "label": "拍屏模式", "kind": "toggle"},
+	{"key": "cameraStrength", "tab": "optics", "label": "拍屏效果强度", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+	{"key": "isp", "tab": "optics", "label": "相机 ISP 强度", "min": 0.0, "max": 2.0, "step": 0.1, "unit": "×"},
+]
 
 var _screen
 var _playing := true
 var _elapsed := 0.0
 var _resolution_label: Label
 var _res_picker: OptionButton
-var _daylight_label: Label
-var _daylight_slider: HSlider
-var _glass_toggle: CheckButton
-var _camera_toggle: CheckButton
-var _dead_slider: HSlider
+var _fields_holder: MarginContainer
+var _fields_box: VBoxContainer
+var _fields_scroll: ScrollContainer
+var _tab_buttons: Dictionary = {}
+var _field_inputs: Dictionary = {}
+var _field_value_labels: Dictionary = {}
+var _active_tab := "drive"
 var _state_label: Label
 var _play_hint: Label
-
-const PRESET_LABELS := ["64×128", "128×128", "128×256 (default)", "256×256", "256×512"]
+var _updating_ui := false
+var _last_draw_res := Vector2i.ZERO
 
 
 func _ready() -> void:
+	_apply_ui_theme()
 	_build_ui()
 	_screen.set_resolution(128, 256)
 	_screen.set_exposure(0.45)
@@ -28,7 +90,19 @@ func _ready() -> void:
 	_screen.draw_callback = _draw_canvas
 	_screen.tap.connect(_on_tap)
 	_screen.long_press.connect(_on_long_press)
+	_update_res_note()
 	_update_state_label()
+
+
+func _apply_ui_theme() -> void:
+	if not ResourceLoader.exists(UI_FONT_PATH):
+		return
+	var font_res: Resource = load(UI_FONT_PATH)
+	if font_res is Font:
+		var ui_theme := Theme.new()
+		ui_theme.default_font = font_res
+		ui_theme.default_font_size = 13
+		theme = ui_theme
 
 
 func _build_ui() -> void:
@@ -57,26 +131,24 @@ func _build_ui() -> void:
 	row.add_child(_screen)
 
 	var panel := VBoxContainer.new()
-	panel.custom_minimum_size = Vector2(300, 0)
+	panel.custom_minimum_size = Vector2(420, 0)
 	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	panel.add_theme_constant_override("separation", 12)
+	panel.add_theme_constant_override("separation", 8)
 	row.add_child(panel)
 
 	var title := Label.new()
-	title.text = "LED Physical Screen"
+	title.text = "LED 物理屏"
 	title.add_theme_font_size_override("font_size", 24)
 	title.add_theme_color_override("font_color", Color("#e8f2ff"))
 	panel.add_child(title)
 
 	var subtitle := Label.new()
-	subtitle.text = "Godot 4 port · CanvasItem -> SubViewport\n-> LED panel -> cover glass"
+	subtitle.text = "Godot 4.8 移植版 · 虚拟画布 -> LED 点阵 -> 盖板玻璃"
 	subtitle.add_theme_font_size_override("font_size", 12)
 	subtitle.add_theme_color_override("font_color", Color("#8ea7d6"))
 	panel.add_child(subtitle)
 
-	panel.add_child(_make_spacer(6))
-
-	_add_section_label(panel, "Logical resolution")
+	_add_section_label(panel, "逻辑分辨率")
 	_res_picker = OptionButton.new()
 	for label in PRESET_LABELS:
 		_res_picker.add_item(label)
@@ -84,73 +156,81 @@ func _build_ui() -> void:
 	_res_picker.item_selected.connect(_on_resolution_selected)
 	panel.add_child(_res_picker)
 
-	var res_note := Label.new()
-	res_note.text = "Virtual canvas SubViewport and LED grid resize together."
-	res_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	res_note.add_theme_font_size_override("font_size", 11)
-	res_note.add_theme_color_override("font_color", Color("#7288b3"))
-	panel.add_child(res_note)
+	_resolution_label = Label.new()
+	_resolution_label.add_theme_font_size_override("font_size", 11)
+	_resolution_label.add_theme_color_override("font_color", Color("#7288b3"))
+	panel.add_child(_resolution_label)
 
-	_resolution_label = res_note
+	# Tabs (mirroring the JS panel: 驱动 / 缺陷 / 光学 / 拍屏)
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 6)
+	panel.add_child(tabs)
+	var tab_group := ButtonGroup.new()
+	for tab in HW_TABS:
+		var btn := Button.new()
+		btn.text = str(tab["label"])
+		btn.toggle_mode = true
+		btn.button_group = tab_group
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.add_theme_font_size_override("font_size", 13)
+		btn.pressed.connect(_select_tab.bind(str(tab["id"])))
+		_tab_buttons[str(tab["id"])] = btn
+		tabs.add_child(btn)
 
-	_add_section_label(panel, "Daylight / window reflection")
-	_daylight_slider = HSlider.new()
-	_daylight_slider.min_value = 0.0
-	_daylight_slider.max_value = 1.5
-	_daylight_slider.step = 0.05
-	_daylight_slider.value = 0.0
-	_daylight_slider.value_changed.connect(_on_daylight_changed)
-	panel.add_child(_daylight_slider)
-	_daylight_label = Label.new()
-	_daylight_label.add_theme_font_size_override("font_size", 11)
-	_daylight_label.add_theme_color_override("font_color", Color("#9bbcff"))
-	panel.add_child(_daylight_label)
-	_update_daylight_label(0.0)
+	_fields_scroll = ScrollContainer.new()
+	_fields_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_fields_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_fields_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_fields_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	panel.add_child(_fields_scroll)
 
-	_glass_toggle = CheckButton.new()
-	_glass_toggle.text = "Cover glass layer"
-	_glass_toggle.button_pressed = true
-	_glass_toggle.toggled.connect(_on_glass_toggled)
-	panel.add_child(_glass_toggle)
+	_fields_holder = MarginContainer.new()
+	_fields_holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_fields_holder.add_theme_constant_override("margin_right", 10)
+	_fields_scroll.add_child(_fields_holder)
 
-	_camera_toggle = CheckButton.new()
-	_camera_toggle.text = "Camera capture (ISP)"
-	_camera_toggle.button_pressed = false
-	_camera_toggle.toggled.connect(_on_camera_toggled)
-	panel.add_child(_camera_toggle)
+	_fields_box = VBoxContainer.new()
+	_fields_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_fields_box.add_theme_constant_override("separation", 8)
+	_fields_holder.add_child(_fields_box)
 
-	_add_section_label(panel, "Dead pixels (defect injection)")
-	_dead_slider = HSlider.new()
-	_dead_slider.min_value = 0
-	_dead_slider.max_value = 24
-	_dead_slider.step = 1
-	_dead_slider.value = 0
-	_dead_slider.value_changed.connect(_on_dead_changed)
-	panel.add_child(_dead_slider)
-
-	panel.add_child(_make_spacer(6))
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	panel.add_child(actions)
+	var reset_btn := Button.new()
+	reset_btn.text = "重置全部参数"
+	reset_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	reset_btn.add_theme_font_size_override("font_size", 12)
+	reset_btn.pressed.connect(_on_reset_pressed)
+	actions.add_child(reset_btn)
+	var clear_btn := Button.new()
+	clear_btn.text = "清除烧屏"
+	clear_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	clear_btn.add_theme_font_size_override("font_size", 12)
+	clear_btn.pressed.connect(_on_clear_burn_pressed)
+	actions.add_child(clear_btn)
 
 	_play_hint = Label.new()
-	_play_hint.text = "Tap screen: pause / resume\nLong press: toggle daylight"
-	_play_hint.add_theme_font_size_override("font_size", 12)
+	_play_hint.text = "点击屏幕：暂停 / 继续 · 长按屏幕：切换自然光"
+	_play_hint.add_theme_font_size_override("font_size", 11)
 	_play_hint.add_theme_color_override("font_color", Color("#63e7ff"))
+	_play_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	panel.add_child(_play_hint)
 
 	_state_label = Label.new()
 	_state_label.add_theme_font_size_override("font_size", 11)
-	_state_label.add_theme_color_override("font_color", Color("#7288b3"))
+	_state_label.add_theme_color_override("font_color", Color("#8ea7d6"))
+	_state_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	panel.add_child(_state_label)
 
-	var filler := Control.new()
-	filler.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	panel.add_child(filler)
-
 	var footer := Label.new()
-	footer.text = "Same hardware parameter schema & defaults as the WebGL2 library."
+	footer.text = "与 WebGL2 版共用同一套 43 项硬件参数和默认值。"
 	footer.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	footer.add_theme_font_size_override("font_size", 11)
 	footer.add_theme_color_override("font_color", Color("#596d96"))
 	panel.add_child(footer)
+
+	_select_tab("drive")
 
 
 func _make_spacer(height: int) -> Control:
@@ -167,11 +247,213 @@ func _add_section_label(parent: Control, text: String) -> void:
 	parent.add_child(l)
 
 
+func _select_tab(tab_id: String) -> void:
+	_active_tab = tab_id
+	for id in _tab_buttons.keys():
+		var btn: Button = _tab_buttons[id]
+		btn.set_pressed_no_signal(str(id) == tab_id)
+	_rebuild_tab()
+
+
+func _rebuild_tab() -> void:
+	for child in _fields_box.get_children():
+		_fields_box.remove_child(child)
+		child.queue_free()
+	_field_inputs.clear()
+	_field_value_labels.clear()
+	var hw: Dictionary = _screen.get_hardware()
+	var res: Vector2i = _screen.resolution
+	var res_spec: Dictionary = Hardware.hardware_spec_for_resolution(res.x, res.y)
+	for f in HW_FIELDS:
+		if str(f["tab"]) != _active_tab:
+			continue
+		_add_field_row(f, hw, res_spec)
+	_fields_scroll.set_deferred("scroll_vertical", 0)
+
+
+func _add_field_row(field: Dictionary, hw: Dictionary, res_spec: Dictionary) -> void:
+	var key: String = str(field["key"])
+	var kind: String = str(field.get("kind", "range"))
+	if kind == "toggle":
+		var toggle_row := HBoxContainer.new()
+		var toggle_label := Label.new()
+		toggle_label.text = str(field["label"])
+		toggle_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		toggle_row.add_child(toggle_label)
+		var toggle := CheckButton.new()
+		toggle.button_pressed = float(hw.get(key, 0.0)) > 0.5
+		toggle.toggled.connect(_on_toggle_changed.bind(key, field))
+		toggle_row.add_child(toggle)
+		_fields_box.add_child(toggle_row)
+		_field_inputs[key] = toggle
+		return
+
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 1)
+	var head := HBoxContainer.new()
+	var label := Label.new()
+	label.text = str(field["label"])
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(label)
+
+	if kind == "select":
+		var options: Array = field.get("options", [])
+		var opt := OptionButton.new()
+		for o in options:
+			opt.add_item(str(o))
+		opt.select(clampi(int(round(float(hw.get(key, 0.0)))), 0, options.size() - 1))
+		opt.item_selected.connect(_on_select_changed.bind(key, field))
+		head.add_child(opt)
+		row.add_child(head)
+		_fields_box.add_child(row)
+		_field_inputs[key] = opt
+		return
+
+	var value_label := Label.new()
+	value_label.add_theme_font_size_override("font_size", 11)
+	value_label.add_theme_color_override("font_color", Color("#9bbcff"))
+	value_label.text = _format_value(field, hw.get(key, 0.0))
+	head.add_child(value_label)
+	row.add_child(head)
+
+	var slider := HSlider.new()
+	slider.min_value = float(field["min"])
+	var max_value := float(field["max"])
+	if res_spec.has(key):
+		max_value = minf(max_value, float(res_spec[key][1]))
+	slider.max_value = max_value
+	slider.step = float(field["step"])
+	slider.value = clampf(float(hw.get(key, field["min"])), slider.min_value, slider.max_value)
+	slider.custom_minimum_size.y = 18
+	slider.value_changed.connect(_on_slider_changed.bind(key, field))
+	row.add_child(slider)
+	_fields_box.add_child(row)
+	_field_inputs[key] = slider
+	_field_value_labels[key] = value_label
+
+
+func _format_value(field: Dictionary, raw: Variant) -> String:
+	var kind: String = str(field.get("kind", "range"))
+	if kind == "toggle":
+		return "开" if float(raw) > 0.5 else "关"
+	if kind == "select":
+		var options: Array = field.get("options", [])
+		var idx := clampi(int(round(float(raw))), 0, options.size() - 1)
+		return str(options[idx])
+	var v := float(raw)
+	var unit: String = str(field.get("unit", "×"))
+	match unit:
+		"bit":
+			return "%d bit" % int(round(v))
+		"颗":
+			return "%d 颗" % int(round(v))
+		"簇":
+			return "%d 簇" % int(round(v))
+		"行":
+			return "%d 行" % int(round(v))
+		"列":
+			return "%d 列" % int(round(v))
+		"块":
+			return "%d 块" % int(round(v))
+		"Hz":
+			return "%d Hz" % int(round(v))
+		"s":
+			return "%.1f s" % v
+		"ms":
+			return "%d ms" % int(round(v))
+		"h":
+			return "%d h" % int(round(v))
+		"K":
+			return "%d K" % int(round(v))
+		"°":
+			return "%d°" % int(round(v))
+		"%":
+			return "%d%%" % int(round(v * 100.0))
+		_:
+			return "%.1f×" % v
+
+
+func _refresh_active_fields() -> void:
+	if _screen == null:
+		return
+	_updating_ui = true
+	var hw: Dictionary = _screen.get_hardware()
+	for f in HW_FIELDS:
+		if str(f["tab"]) != _active_tab:
+			continue
+		var key: String = str(f["key"])
+		if not _field_inputs.has(key):
+			continue
+		var input = _field_inputs[key]
+		var kind: String = str(f.get("kind", "range"))
+		if kind == "toggle":
+			(input as CheckButton).set_pressed_no_signal(float(hw.get(key, 0.0)) > 0.5)
+		elif kind == "select":
+			(input as OptionButton).select(clampi(int(round(float(hw.get(key, 0.0)))), 0, (f["options"] as Array).size() - 1))
+		else:
+			var slider := input as HSlider
+			var v := clampf(float(hw.get(key, 0.0)), slider.min_value, slider.max_value)
+			slider.set_value_no_signal(v)
+			if _field_value_labels.has(key):
+				(_field_value_labels[key] as Label).text = _format_value(f, hw.get(key, v))
+	_updating_ui = false
+
+
+func _on_slider_changed(value: float, key: String, field: Dictionary) -> void:
+	if _updating_ui:
+		return
+	_screen.set_hardware({key: value})
+	var hw: Dictionary = _screen.get_hardware()
+	if _field_value_labels.has(key):
+		(_field_value_labels[key] as Label).text = _format_value(field, hw.get(key, value))
+	_screen.queue_canvas_redraw()
+	_update_state_label()
+
+
+func _on_select_changed(index: int, key: String, _field: Dictionary) -> void:
+	if _updating_ui:
+		return
+	_screen.set_hardware({key: index})
+	_screen.queue_canvas_redraw()
+	_update_state_label()
+
+
+func _on_toggle_changed(on: bool, key: String, _field: Dictionary) -> void:
+	if _updating_ui:
+		return
+	_screen.set_hardware({key: 1 if on else 0})
+	_screen.queue_canvas_redraw()
+	_update_state_label()
+
+
+func _on_reset_pressed() -> void:
+	_screen.reset_hardware()
+	_refresh_active_fields()
+	_update_res_note()
+	_screen.queue_canvas_redraw()
+	_update_state_label()
+
+
+func _on_clear_burn_pressed() -> void:
+	_screen.clear_burn_in()
+	_screen.queue_canvas_redraw()
+	_update_state_label()
+
+
+func set_hardware_field(key: String, value: Variant, refresh_ui: bool = true) -> void:
+	_screen.set_hardware({key: value})
+	if refresh_ui:
+		_refresh_active_fields()
+	_screen.queue_canvas_redraw()
+	_update_state_label()
+
+
 func _process(delta: float) -> void:
 	if _playing:
 		_elapsed += delta
-	else:
-		pass
+	if _screen.resolution != _last_draw_res:
+		_last_draw_res = _screen.resolution
+		_screen.queue_canvas_redraw()
 
 
 func _draw_canvas(canvas: Control) -> void:
@@ -270,9 +552,8 @@ func _on_tap(_pos: Vector2) -> void:
 func _on_long_press(_pos: Vector2) -> void:
 	var hw: Dictionary = _screen.get_hardware()
 	var next_daylight: float = 0.0 if float(hw["daylight"]) > 0.2 else 0.85
-	_daylight_slider.value = next_daylight
 	_screen.set_hardware({"daylight": next_daylight})
-	_update_daylight_label(next_daylight)
+	_refresh_active_fields()
 	_screen.queue_canvas_redraw()
 	_update_state_label()
 
@@ -280,43 +561,26 @@ func _on_long_press(_pos: Vector2) -> void:
 func _on_resolution_selected(index: int) -> void:
 	var res: Vector2i = Hardware.RESOLUTION_PRESETS[index]
 	_screen.set_resolution(res.x, res.y)
+	_update_res_note()
+	_rebuild_tab()
 	_screen.queue_canvas_redraw()
 	_update_state_label()
 
 
-func _on_daylight_changed(value: float) -> void:
-	_screen.set_hardware({"daylight": value})
-	_update_daylight_label(value)
-	_screen.queue_canvas_redraw()
-	_update_state_label()
-
-
-func _on_glass_toggled(on: bool) -> void:
-	_screen.set_hardware({"glass": 1.0 if on else 0.0})
-	_screen.queue_canvas_redraw()
-	_update_state_label()
-
-
-func _on_camera_toggled(on: bool) -> void:
-	_screen.set_hardware({"camera": 1 if on else 0})
-	_screen.queue_canvas_redraw()
-	_update_state_label()
-
-
-func _on_dead_changed(value: float) -> void:
-	_screen.set_hardware({"deadPixels": int(round(value))})
-	_screen.queue_canvas_redraw()
-	_update_state_label()
-
-
-func _update_daylight_label(value: float) -> void:
-	_daylight_label.text = "daylight = %.2f  (0 = dark room)" % value
+func _update_res_note() -> void:
+	if _resolution_label == null:
+		return
+	var res: Vector2i = _screen.resolution
+	var mods: int = (res.x / Hardware.MODULE_SIZE) * (res.y / Hardware.MODULE_SIZE)
+	_resolution_label.text = "当前 %d×%d · %d 个模组" % [res.x, res.y, mods]
 
 
 func _update_state_label() -> void:
+	if _state_label == null:
+		return
 	var res: Vector2i = _screen.resolution
 	var hw: Dictionary = _screen.get_hardware()
-	_state_label.text = "grid %d×%d · glass %.1f · daylight %.2f · cam %s · %s" % [
+	_state_label.text = "网格 %d×%d · 玻璃 %.1f · 自然光 %.2f · 拍屏 %s · %s" % [
 		res.x, res.y, float(hw["glass"]), float(hw["daylight"]),
-		"on" if float(hw["camera"]) > 0.5 else "off", "playing" if _playing else "paused"
+		"开" if float(hw["camera"]) > 0.5 else "关", "播放中" if _playing else "已暂停"
 	]

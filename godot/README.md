@@ -30,16 +30,17 @@ LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1400x900x24" \
   --script res://tools/capture_demo.gd -- --out=/tmp/godot_demo.png
 ```
 
-`capture_demo.gd` 支持参数：`--out=...`、`--frames=45`、`--res=256x256`、`--daylight=0.85`、`--glass=0`、`--dead=12`、`--camera=1`、`--burn=1`、`--hot-age=1`、`--pwm-mode=1`、`--scan-hz=0`、`--thermal=1`。加 `--camera=1` 时也会同步勾选界面里的 Camera 开关。
+`capture_demo.gd` 支持参数：`--out=...`、`--frames=45`、`--res=256x256`、`--daylight=0.85`、`--glass=0`、`--dead=12`、`--camera=1`、`--burn=1`、`--hot-age=1`、`--pwm-mode=1`、`--scan-hz=0`、`--thermal=1`。
 
-Demo 场景（`demo/main.tscn`）右侧是控制面板，左侧是 `LedVirtualCanvas`：
+Demo 场景（`demo/main.tscn`）右侧是中文控制面板，左侧是 `LedVirtualCanvas`：
 
-- 逻辑分辨率下拉：`64×128` / `128×128` / `128×256`（默认）/ `256×256` / `256×512`
-- `Daylight / window reflection` 滑杆：自然光/窗面反射强度 `0.00 ~ 1.50`
-- `Cover glass layer` 开关：盖板玻璃层总强度 `1.0` / `0.0`
-- `Camera capture (ISP)` 开关：开启完整拍屏 Pass（PWM 条带、滚动快门、桶形畸变、对焦、色差、噪点、AE/AWB 等）
-- `Dead pixels` 滑杆：注入坏点数量 `0 ~ 24`
+- 逻辑分辨率下拉：`64×128` / `128×128` / `128×256（默认）` / `256×256` / `256×512`
+- **驱动**（15 项）：PWM 灰度位深、PWM 调光频率、行扫描刷新率、驱动 IC 误差、系统亮度、调光方式、灰阶驱动方式、动态热 / 压降、热时间常数、供电 IR 压降、DC-DC 电源纹波、行驱动传播延迟、灯珠响应拖尾、行列串扰余辉、低电流漂移
+- **缺陷**（10 项）：坏点子像素、弱灯子像素、常亮子像素、闪烁子像素、坏点簇、失效整行、失效整列、失效模组、烧屏残影速率、热点加速老化
+- **光学 / 拍屏**（18 项）：逐颗 / 模组公差、模组拼缝、模组装配误差、压痕 / Mura 亮度场、HDR Bloom、视角衰减、盖板玻璃层强度、玻璃厚度 / 重影偏移、AG 表面粗糙度、玻璃环境反射、玻璃灰尘 / 划痕 / 指纹、自然光强度 / 色温 / 方向、老化时长、拍屏模式、拍屏效果强度、相机 ISP 强度
+- 底部提供「重置全部参数」「清除烧屏」按钮，并与 Web 版共用完全一致的 43 项字段、范围、步长和默认值
 - 轻点屏幕：暂停 / 恢复动画；长按屏幕：切换自然光（0 ↔ 0.85）
+- 中文界面使用 `demo/assets/ui_font.ttf`（Noto Sans CJK SC 子集，约 126 KB），保证 Web 导出无系统字体时也能正常显示中文
 
 自然光下的盖板窗面反射效果：
 
@@ -59,7 +60,7 @@ godot --headless --export-release "Web" build/web/index.html
 # 产物在 godot/build/web/：index.html / index.js / index.wasm / index.pck 等
 ```
 
-导出目录是一组静态文件，需要整目录部署（不能只传 `index.html`）。已在 Chromium 的 WebGL2（GL Compatibility）下验证：默认场景、Camera capture、Daylight、Cover glass 开关均可交互，无控制台报错。
+导出目录是一组静态文件，需要整目录部署（不能只传 `index.html`）。已在 Chromium 的 WebGL2（GL Compatibility）下验证：默认场景、三个配置页签、拍屏模式开关、自然光、滚动与重置等均可交互，无控制台报错。
 
 ## 接入你自己的 Godot 项目
 
@@ -241,7 +242,8 @@ godot/
 │       └── led_camera.gdshader   # CAM：拍屏与相机 ISP
 ├── demo/
 │   ├── main.tscn                 # 演示场景
-│   └── main.gd
+│   ├── main.gd                   # 中文 43 项硬件配置面板与演示画面
+│   └── assets/ui_font.ttf        # Noto Sans CJK SC 子集字体（Web 中文显示）
 ├── tests/
 │   ├── smoke_test.gd             # headless 逻辑测试
 │   └── render_test.gd            # OpenGL 渲染测试
