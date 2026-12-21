@@ -15,6 +15,7 @@ const Hardware = preload("res://addons/led_physical_screen/led_hardware.gd")
 const LONG_PRESS_MS := 520
 const DOUBLE_TAP_MS := 340
 const TAP_MOVE_MAX := 14.0
+const DRAG_START_PX := 5.0
 
 class DrawSurface extends Control:
 	var draw_cb: Callable
@@ -39,6 +40,10 @@ var _press_start_ms := 0
 var _press_local_pos := Vector2.ZERO
 var _moved := false
 var _long_fired := false
+var _active_source := ""
+var _press_last_pos := Vector2.ZERO
+var _drag_accum := Vector2.ZERO
+var _handled_event_id := 0
 var _last_tap_ms := 0
 var _last_tap_pos := Vector2.ZERO
 
@@ -75,6 +80,7 @@ var resolution: Vector2i:
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	clip_contents = true
+	mouse_default_cursor_shape = Control.CURSOR_DRAG
 
 	_scene_viewport = SubViewport.new()
 	_scene_viewport.name = "VirtualCanvasViewport"
@@ -284,43 +290,106 @@ func _to_logical(pos: Vector2) -> Vector2:
 	return Vector2(u * float(_resolution.x), v * float(_resolution.y))
 
 
+## Global pointer capture: once a press starts inside the canvas, keep tracking the drag
+## even if the pointer leaves the control, so orbit never stalls against child controls.
+func _input(event: InputEvent) -> void:
+	var want := false
+	var check_inside := false
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		want = event.pressed or (_press_active and _active_source == "mouse")
+		check_inside = event.pressed
+	elif event is InputEventMouseMotion:
+		want = _press_active and _active_source == "mouse"
+	elif event is InputEventScreenTouch and event.index == 0:
+		want = event.pressed or (_press_active and _active_source == "touch")
+		check_inside = event.pressed
+	elif event is InputEventScreenDrag and event.index == 0:
+		want = _press_active and _active_source == "touch"
+	if not want:
+		return
+	var local_event: InputEvent = make_input_local(event)
+	if local_event == null:
+		return
+	if check_inside and not Rect2(Vector2.ZERO, size).has_point(local_event.position):
+		return
+	if _handle_pointer(local_event):
+		_handled_event_id = event.get_instance_id()
+
+
 func _gui_input(event: InputEvent) -> void:
+	if event.get_instance_id() == _handled_event_id:
+		accept_event()
+		return
+	if _handle_pointer(event):
+		if event is InputEventMouseButton or event is InputEventScreenTouch:
+			accept_event()
+
+
+func _begin_pointer(pos: Vector2, source: String) -> void:
+	_press_active = true
+	_active_source = source
+	_press_start_ms = Time.get_ticks_msec()
+	_press_local_pos = pos
+	_press_last_pos = pos
+	_drag_accum = Vector2.ZERO
+	_moved = false
+	_long_fired = false
+
+
+func _end_pointer(pos: Vector2, source: String) -> void:
+	if not _press_active or _active_source != source:
+		return
+	_press_active = false
+	_active_source = ""
+	_drag_accum = Vector2.ZERO
+	if not _long_fired and not _moved:
+		_handle_tap(pos)
+
+
+func _continue_pointer(pos: Vector2, source: String) -> void:
+	if not _press_active or _active_source != source:
+		return
+	var step := pos - _press_last_pos
+	_press_last_pos = pos
+	if not _moved:
+		# Apply the whole pending delta once drag starts so there is no dead zone.
+		_drag_accum += step
+		if _drag_accum.length() >= DRAG_START_PX:
+			_moved = true
+			var first := _drag_accum
+			_drag_accum = Vector2.ZERO
+			orbit_drag(first)
+	else:
+		orbit_drag(step)
+
+
+## Returns true when the event was consumed by the pointer gesture state machine.
+func _handle_pointer(event: InputEvent) -> bool:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
-			_press_active = true
-			_press_start_ms = Time.get_ticks_msec()
-			_press_local_pos = event.position
-			_moved = false
-			_long_fired = false
-			accept_event()
-		elif _press_active:
-			_press_active = false
-			if not _long_fired and not _moved:
-				_handle_tap(event.position)
-			accept_event()
-	elif event is InputEventMouseMotion and _press_active:
-		if event.position.distance_to(_press_local_pos) > TAP_MOVE_MAX:
-			_moved = true
-			if _screen is LedScreen:
-				(_screen as LedScreen).orbit_drag(event.relative)
-	elif event is InputEventScreenTouch and event.index == 0:
+			if _active_source == "":
+				_begin_pointer(event.position, "mouse")
+		elif _active_source == "mouse":
+			_end_pointer(event.position, "mouse")
+		return true
+	if event is InputEventMouseMotion:
+		if _press_active and _active_source == "mouse":
+			_continue_pointer(event.position, "mouse")
+			return true
+		return false
+	if event is InputEventScreenTouch and event.index == 0:
 		if event.pressed:
-			_press_active = true
-			_press_start_ms = Time.get_ticks_msec()
-			_press_local_pos = event.position
-			_moved = false
-			_long_fired = false
-			accept_event()
-		elif _press_active:
-			_press_active = false
-			if not _long_fired and not _moved:
-				_handle_tap(event.position)
-			accept_event()
-	elif event is InputEventScreenDrag and event.index == 0 and _press_active:
-		if event.position.distance_to(_press_local_pos) > TAP_MOVE_MAX:
-			_moved = true
-			if _screen is LedScreen:
-				(_screen as LedScreen).orbit_drag(event.relative)
+			# Touch wins over an emulated mouse press so both never rotate at once.
+			if _active_source == "" or _active_source == "mouse":
+				_begin_pointer(event.position, "touch")
+		elif _active_source == "touch":
+			_end_pointer(event.position, "touch")
+		return true
+	if event is InputEventScreenDrag and event.index == 0:
+		if _press_active and _active_source == "touch":
+			_continue_pointer(event.position, "touch")
+			return true
+	return false
 
 
 func _handle_tap(pos: Vector2) -> void:

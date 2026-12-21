@@ -379,7 +379,7 @@ void fragment() {
 			vnoise(g * 115.0 + vec2(3.1, 8.7)),
 			vnoise(g * 115.0 + vec2(27.7, 14.3))
 		) - 0.5;
-		float micro_amp = (0.0012 + 0.0025 * rough) * glass_k;
+		float micro_amp = (0.00035 + 0.00080 * rough) * glass_k;
 		vec3 N = normalize(n_geom + vec3(ag_jit.x, ag_jit.y, 0.0) * micro_amp);
 		vec3 V = normalize(v);
 		float NdotV = clamp(dot(N, V), 1e-4, 1.0);
@@ -397,7 +397,9 @@ void fragment() {
 		vec3 env_front = reflect_env(Rw, rough, day_k, day_tint, day_dir, micro);
 		vec3 env_col = env_front * (1.0 + (0.08 + 0.14 * rough) * micro);
 		if (u_quality > 0.5) {
-			vec3 Rg = normalize(R + vec3(ag_jit.x, ag_jit.y, 0.0) * (0.045 + 0.08 * rough));
+			// Coherent secondary lobe (double-surface ghost reflection): a deterministic offset keeps it smooth.
+			vec3 ghost_off = normalize(vec3(0.34, 0.20, 0.0)) * (0.024 + 0.050 * rough);
+			vec3 Rg = normalize(R + ghost_off);
 			vec3 Rwg = normalize(u_board_to_world * Rg);
 			vec3 env_back = reflect_env(Rwg, rough + 0.45, day_k, day_tint, day_dir, micro);
 			env_col += 0.16 * env_back * vec3(0.93, 0.97, 1.02);

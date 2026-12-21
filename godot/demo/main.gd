@@ -71,6 +71,10 @@ var _resolution_label: Label
 var _res_picker: OptionButton
 var _env_toggle: CheckButton
 var _cover_toggle: CheckButton
+var _yaw_slider: HSlider
+var _orbit_label: Label
+var _shown_orbit_yaw := 999.0
+var _shown_orbit_pitch := 999.0
 var _env_map_texture: Texture2D
 var _env_enabled := true
 var _fields_holder: MarginContainer
@@ -210,6 +214,37 @@ func _build_ui() -> void:
 	_cover_toggle.toggled.connect(_on_cover_toggled)
 	cover_row.add_child(_cover_toggle)
 
+	# Direct orbit control (same state as dragging the 3D cover).
+	var orbit_row := HBoxContainer.new()
+	orbit_row.add_theme_constant_override("separation", 8)
+	panel.add_child(orbit_row)
+	var orbit_title := Label.new()
+	orbit_title.text = "3D 视角"
+	orbit_title.add_theme_font_size_override("font_size", 12)
+	orbit_title.add_theme_color_override("font_color", Color("#a9bde0"))
+	orbit_row.add_child(orbit_title)
+	_yaw_slider = HSlider.new()
+	_yaw_slider.min_value = -58.0
+	_yaw_slider.max_value = 58.0
+	_yaw_slider.step = 1.0
+	_yaw_slider.value = 0.0
+	_yaw_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_yaw_slider.tooltip_text = "水平旋转 3D 盖板视角；也可直接在左侧画面上按住拖动"
+	_yaw_slider.value_changed.connect(_on_orbit_slider_changed)
+	orbit_row.add_child(_yaw_slider)
+	_orbit_label = Label.new()
+	_orbit_label.text = "0° / 0°"
+	_orbit_label.custom_minimum_size = Vector2(66, 0)
+	_orbit_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_orbit_label.add_theme_font_size_override("font_size", 11)
+	_orbit_label.add_theme_color_override("font_color", Color("#7288b3"))
+	orbit_row.add_child(_orbit_label)
+	var orbit_reset := Button.new()
+	orbit_reset.text = "复位"
+	orbit_reset.add_theme_font_size_override("font_size", 11)
+	orbit_reset.pressed.connect(_on_orbit_reset_pressed)
+	orbit_row.add_child(orbit_reset)
+
 	# Tabs (mirroring the JS panel: 驱动 / 缺陷 / 光学 / 拍屏)
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 6)
@@ -260,7 +295,7 @@ func _build_ui() -> void:
 	actions.add_child(clear_btn)
 
 	_play_hint = Label.new()
-	_play_hint.text = "点击：暂停 / 继续 · 拖动：旋转 3D 盖板视角 · 双击：复位 · 长按：切换自然光"
+	_play_hint.text = "点击：暂停 / 继续 · 按住画面拖动：旋转 3D 视角 · 双击：复位 · 长按：自然光"
 	_play_hint.add_theme_font_size_override("font_size", 11)
 	_play_hint.add_theme_color_override("font_color", Color("#63e7ff"))
 	_play_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -273,7 +308,7 @@ func _build_ui() -> void:
 	panel.add_child(_state_label)
 
 	var footer := Label.new()
-	footer.text = "盖板玻璃 3D PBR：真实圆角倒角网格 + GGX 高光 + Fresnel 环境反射 + 厚度折射/色散；拖动屏幕可旋转视角查看厚度，双击复位。"
+	footer.text = "盖板玻璃 3D PBR：真实圆角倒角网格 + GGX 高光 + Fresnel 环境反射 + 厚度折射/色散；拖动画面或使用右侧「3D 视角」滑杆旋转查看厚度，点「复位」回正。"
 	footer.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	footer.add_theme_font_size_override("font_size", 11)
 	footer.add_theme_color_override("font_color", Color("#596d96"))
@@ -503,6 +538,7 @@ func _process(delta: float) -> void:
 	if _screen.resolution != _last_draw_res:
 		_last_draw_res = _screen.resolution
 		_screen.queue_canvas_redraw()
+	_sync_orbit_ui()
 
 
 func _draw_canvas(canvas: Control) -> void:
@@ -642,6 +678,34 @@ func _on_cover_toggled(enabled: bool) -> void:
 
 func _on_double_tap(_pos: Vector2) -> void:
 	_screen.reset_view()
+	_sync_orbit_ui(true)
+	_update_state_label()
+
+
+func _sync_orbit_ui(force: bool = false) -> void:
+	if _screen == null or _yaw_slider == null or _orbit_label == null:
+		return
+	var orb: Dictionary = _screen.get_view_orbit()
+	var y := float(orb.get("yaw", 0.0))
+	var p := float(orb.get("pitch", 0.0))
+	if not force and absf(y - _shown_orbit_yaw) < 0.05 and absf(p - _shown_orbit_pitch) < 0.05:
+		return
+	_shown_orbit_yaw = y
+	_shown_orbit_pitch = p
+	_yaw_slider.set_value_no_signal(y)
+	_orbit_label.text = "%d° / %d°" % [int(round(y)), int(round(p))]
+
+
+func _on_orbit_slider_changed(value: float) -> void:
+	if _screen == null:
+		return
+	var cur: Dictionary = _screen.get_view_orbit()
+	_screen.set_view_orbit(value, float(cur.get("pitch", 0.0)))
+
+
+func _on_orbit_reset_pressed() -> void:
+	_screen.reset_view()
+	_sync_orbit_ui(true)
 	_update_state_label()
 
 

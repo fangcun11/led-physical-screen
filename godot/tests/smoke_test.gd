@@ -207,6 +207,72 @@ func _run() -> void:
 	vc._last_tap_pos = Vector2(128, 128)
 	vc._handle_tap(vc._screen_rect.position + vc._screen_rect.size * 0.5)
 	_check(taps2.size() == 1 and taps.size() == 1, "second quick tap emits double_tap instead of a second tap")
+	# Global pointer capture via _input works with an offset control and ignores presses outside.
+	vc.reset_view()
+	vc.position = Vector2(60, 40)
+	await process_frame
+	var wcenter: Vector2 = vc._screen_rect.position + vc._screen_rect.size * 0.5
+	var g_down := InputEventMouseButton.new()
+	g_down.button_index = MOUSE_BUTTON_LEFT
+	g_down.pressed = true
+	g_down.position = vc.position + wcenter + Vector2(-6, 0)
+	vc._input(g_down)
+	var g_move := InputEventMouseMotion.new()
+	g_move.position = g_down.position + Vector2(36, -18)
+	g_move.relative = Vector2(36, -18)
+	g_move.button_mask = MOUSE_BUTTON_MASK_LEFT
+	vc._input(g_move)
+	var g_orbit: Dictionary = vc.get_view_orbit()
+	_check(float(g_orbit["yaw"]) > 5.0 and float(g_orbit["pitch"]) < -2.0, "_input capture orbits from an offset canvas")
+	var g_up := InputEventMouseButton.new()
+	g_up.button_index = MOUSE_BUTTON_LEFT
+	g_up.pressed = false
+	g_up.position = g_move.position
+	vc._input(g_up)
+	_check(not vc._press_active, "global capture releases pointer state")
+	# Presses outside the canvas never start an orbit gesture.
+	vc.reset_view()
+	var out_down := InputEventMouseButton.new()
+	out_down.button_index = MOUSE_BUTTON_LEFT
+	out_down.pressed = true
+	out_down.position = vc.position + Vector2(-24, -24)
+	vc._input(out_down)
+	_check(not vc._press_active and is_equal_approx(float(vc.get_view_orbit()["yaw"]), 0.0), "press outside canvas is ignored")
+	# Touch drag + emulated mouse events must orbit exactly once (no double rotation).
+	vc.reset_view()
+	vc.position = Vector2.ZERO
+	await process_frame
+	wcenter = vc._screen_rect.position + vc._screen_rect.size * 0.5
+	var t_down := InputEventScreenTouch.new()
+	t_down.index = 0
+	t_down.pressed = true
+	t_down.position = wcenter + Vector2(-10, 0)
+	vc._input(t_down)
+	var em_down := InputEventMouseButton.new()
+	em_down.button_index = MOUSE_BUTTON_LEFT
+	em_down.pressed = true
+	em_down.position = t_down.position
+	vc._input(em_down)
+	var t_drag := InputEventScreenDrag.new()
+	t_drag.index = 0
+	t_drag.position = t_down.position + Vector2(30, 0)
+	t_drag.relative = Vector2(30, 0)
+	vc._input(t_drag)
+	var em_move := InputEventMouseMotion.new()
+	em_move.position = t_drag.position
+	em_move.relative = Vector2(30, 0)
+	em_move.button_mask = MOUSE_BUTTON_MASK_LEFT
+	vc._input(em_move)
+	var t_yaw: float = float(vc.get_view_orbit()["yaw"])
+	var touch_scale: float = clampf(screen.size.x / 336.0, 0.5, 2.5)
+	_check(is_equal_approx(t_yaw, 30.0 * 0.22 * touch_scale), "touch drag orbits once without emulated mouse double-count")
+	var t_up := InputEventScreenTouch.new()
+	t_up.index = 0
+	t_up.pressed = false
+	t_up.position = t_drag.position
+	vc._input(t_up)
+	_check(not vc._press_active and is_equal_approx(float(vc.get_view_orbit()["pitch"]), 0.0), "touch release clears state and leaves pitch untouched")
+	vc.reset_view()
 
 	print("[result] ", "ALL PASS" if _failures == 0 else "%d FAILED" % _failures)
 	quit(0 if _failures == 0 else 1)
