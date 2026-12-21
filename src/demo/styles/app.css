@@ -28,3 +28,15 @@ canvas{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display
 .hw-btns{display:flex;gap:6px}
 .hw-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(120,155,255,.14)}
 .hw-hint{font-size:10px;color:#7f90b5;letter-spacing:.02em}
+
+.hw-cover{padding:0 0 8px;margin:0 0 8px;border-bottom:1px solid rgba(120,155,255,.14)}
+.hw-cover .hw-row{grid-template-columns:104px 1fr auto}
+.hw-cover .hw-orbit-row{grid-template-columns:104px 1fr auto auto}
+.hw-switch{display:flex;align-items:center;gap:7px;font-size:11px;color:#cfe0ff;cursor:pointer;user-select:none}
+.hw-switch input[type=checkbox]{appearance:none;-webkit-appearance:none;width:38px;height:22px;border-radius:999px;background:rgba(120,155,255,.2);position:relative;cursor:pointer;transition:background .15s;margin:0;flex:none}
+.hw-switch input[type=checkbox]:checked{background:rgba(99,231,255,.6)}
+.hw-switch input[type=checkbox]::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#e6f8ff;transition:transform .15s}
+.hw-switch input[type=checkbox]:checked::after{transform:translateX(16px)}
+.hw-cover button{appearance:none;border:1px solid rgba(120,155,255,.28);background:rgba(120,155,255,.08);color:#cfe0ff;border-radius:999px;padding:3px 10px;font:inherit;font-size:10px;cursor:pointer;touch-action:manipulation}
+.hw-cover button:active{background:rgba(120,155,255,.2)}
+.hw-cover .hw-val{min-width:58px}

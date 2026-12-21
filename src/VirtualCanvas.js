@@ -86,6 +86,33 @@ export class VirtualCanvas {
     return this.led.getQuality();
   }
 
+  /** Forwarded to the internal LedScreen: select cover-glass renderer ('2d' | 'pbr3d'). */
+  setCoverMode(mode) {
+    return this.led.setCoverMode(mode);
+  }
+
+  getCoverMode() {
+    return this.led.getCoverMode();
+  }
+
+  /** Forwarded to the internal LedScreen: 3D view orbit in degrees (yaw ±58°, pitch ±36°). */
+  setViewOrbit(yawDeg = 0, pitchDeg = 0) {
+    return this.led.setViewOrbit(yawDeg, pitchDeg);
+  }
+
+  getViewOrbit() {
+    return this.led.getViewOrbit();
+  }
+
+  resetView() {
+    return this.led.resetView();
+  }
+
+  /** Forwarded to the internal LedScreen: drag-to-orbit delta in CSS pixels (pbr3d only). */
+  orbitDrag(dx = 0, dy = 0) {
+    return this.led.orbitDrag(dx, dy);
+  }
+
   /** Forwarded to the internal LedScreen: set an equirectangular reflection environment. */
   setEnvironmentMap(source, options = {}) {
     return this.led.setEnvironmentMap(source, options);

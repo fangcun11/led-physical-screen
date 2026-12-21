@@ -55,7 +55,7 @@ Demo 场景（`demo/main.tscn`）右侧是中文控制面板，左侧是 `LedVir
 
 ## 3D PBR 盖板玻璃（Godot 先行实验版）
 
-分支 `feat/glass-pbr3d-godot` 新增真实的 3D 盖板渲染管线，用来替换原先只作用于 2D 画面的盖板着色器；WebGL 端暂未同步，待视觉验收后再决定是否移植或回退。
+带 3D 盖板渲染管线用来替换原先只作用于 2D 画面的盖板着色器；WebGL2 端已同步同一套收边几何、相机与着色公式（`src/cover3d.js` / `src/shaders/glassPbr3d.js`），双端 API 与参数保持对等。
 
 ![2D 着色 vs 3D PBR 盖板对比](../docs/glass-pbr3d-comparison.png)
 

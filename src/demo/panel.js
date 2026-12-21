@@ -101,11 +101,17 @@ export function initHardwarePanel(led, options = {}) {
   const hwTabs = document.getElementById('hwTabs');
   const hwResPresets = document.getElementById('hwResPresets');
   const hwResInfo = document.getElementById('hwResInfo');
+  const hwCover3D = document.getElementById('hwCover3D');
+  const hwCoverMode = document.getElementById('hwCoverMode');
+  const hwOrbitYaw = document.getElementById('hwOrbitYaw');
+  const hwOrbitVal = document.getElementById('hwOrbitVal');
+  const hwOrbitReset = document.getElementById('hwOrbitReset');
   if (!hwPanel || !hwBody || !hwTabs) throw new Error('Hardware panel markup is missing');
 
   let activeTab = 'drive';
   let renderedTab = '';
   let panelOpen = false;
+  let lastOrbitKey = '';
 
   function selectResolution(width, height) {
     if (typeof options.onResolutionChange === 'function') {
@@ -150,9 +156,25 @@ export function initHardwarePanel(led, options = {}) {
     hwTabs.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.tab === activeTab));
   }
 
+  function syncOrbit() {
+    const mode = typeof led.getCoverMode === 'function' ? led.getCoverMode() : '2d';
+    const orbit = typeof led.getViewOrbit === 'function' ? led.getViewOrbit() : { yaw: 0, pitch: 0 };
+    const is3D = mode === 'pbr3d';
+    const yaw = Math.round(orbit.yaw || 0);
+    const pitch = Math.round(orbit.pitch || 0);
+    const key = (is3D ? '3d' : '2d') + '|' + yaw + '|' + pitch;
+    if (key === lastOrbitKey) return;
+    lastOrbitKey = key;
+    if (hwCover3D) hwCover3D.checked = is3D;
+    if (hwCoverMode) hwCoverMode.textContent = is3D ? '3D PBR' : '2D';
+    if (hwOrbitYaw && document.activeElement !== hwOrbitYaw) hwOrbitYaw.value = String(yaw);
+    if (hwOrbitVal) hwOrbitVal.textContent = yaw + '° / ' + pitch + '°';
+  }
+
   function sync() {
     if (renderedTab !== activeTab) renderTab();
     syncResolution();
+    syncOrbit();
     const hw = led.getHardware();
     for (const f of HW_FIELDS) {
       if (f.tab !== activeTab) continue;
@@ -195,6 +217,27 @@ export function initHardwarePanel(led, options = {}) {
     const k = t.dataset.k;
     led.setHardware({ [k]: t.type === 'checkbox' ? (t.checked ? 1 : 0) : Number(t.value) });
   });
+  if (hwCover3D) {
+    hwCover3D.addEventListener('change', () => {
+      led.setCoverMode(hwCover3D.checked ? 'pbr3d' : '2d');
+      syncOrbit();
+    });
+  }
+  if (hwOrbitYaw) {
+    hwOrbitYaw.addEventListener('input', () => {
+      if (led.getCoverMode() !== 'pbr3d') led.setCoverMode('pbr3d');
+      const cur = led.getViewOrbit();
+      led.setViewOrbit(Number(hwOrbitYaw.value), cur.pitch);
+      syncOrbit();
+    });
+  }
+  if (hwOrbitReset) {
+    hwOrbitReset.addEventListener('click', () => {
+      if (led.getCoverMode() !== 'pbr3d') led.setCoverMode('pbr3d');
+      led.resetView();
+      syncOrbit();
+    });
+  }
   document.getElementById('hwClose').addEventListener('click', () => setOpen(false));
   document.getElementById('hwReset').addEventListener('click', () => led.resetHardware());
   document.getElementById('hwClear').addEventListener('click', () => led.clearBurnIn());
@@ -202,6 +245,7 @@ export function initHardwarePanel(led, options = {}) {
 
   return {
     sync,
+    syncOrbit,
     setOpen,
     isOpen: () => panelOpen,
   };

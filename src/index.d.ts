@@ -83,6 +83,12 @@ export function parseHardwareQuery(search: string): ParsedHardwareQuery;
 
 export type QualityLevel = 'low' | 'medium' | 'high';
 export const QUALITY_LEVELS: readonly QualityLevel[];
+export type CoverMode = '2d' | 'pbr3d';
+export type CoverModeInput = CoverMode | 'pbr' | '3d' | string;
+export interface ViewOrbit {
+  yaw: number;
+  pitch: number;
+}
 export type EnvironmentMapSource = string | HTMLImageElement | HTMLCanvasElement | ImageBitmap | ImageData;
 export interface EnvironmentMapOptions {
   /** Horizontal rotation of the panorama in degrees (default 0). */
@@ -112,6 +118,8 @@ export interface LedScreenOptions {
   environmentMap?: EnvironmentMapSource | null;
   environmentRotation?: number;
   environmentGain?: number;
+  /** Cover-glass renderer (default '2d'); 'pbr3d' enables the 3D PBR cover glass. */
+  coverMode?: CoverModeInput;
 }
 
 export interface LedState {
@@ -135,6 +143,8 @@ export interface LedState {
   camAWB: number[];
   emitFrames: number;
   trailUntil: number;
+  coverMode: CoverMode;
+  viewOrbit: ViewOrbit;
   hardware: HardwareParams;
 }
 
@@ -160,6 +170,12 @@ export class LedScreen {
   setExposure(value: number): number;
   setQuality(level: QualityLevel): QualityLevel;
   getQuality(): QualityLevel;
+  setCoverMode(mode: CoverModeInput): CoverMode;
+  getCoverMode(): CoverMode;
+  setViewOrbit(yawDeg?: number, pitchDeg?: number): ViewOrbit;
+  getViewOrbit(): ViewOrbit;
+  resetView(): ViewOrbit;
+  orbitDrag(dx?: number, dy?: number): ViewOrbit;
   setEnvironmentMap(source: EnvironmentMapSource | null, options?: EnvironmentMapOptions): Promise<EnvironmentMapInfo>;
   setEnvironmentMapTransform(options?: EnvironmentMapOptions): EnvironmentMapInfo;
   clearEnvironmentMap(): Promise<EnvironmentMapInfo>;
@@ -217,6 +233,12 @@ export class VirtualCanvas {
   setResolution(width: number, height: number): ResolutionInfo;
   setQuality(level: QualityLevel): QualityLevel;
   getQuality(): QualityLevel;
+  setCoverMode(mode: CoverModeInput): CoverMode;
+  getCoverMode(): CoverMode;
+  setViewOrbit(yawDeg?: number, pitchDeg?: number): ViewOrbit;
+  getViewOrbit(): ViewOrbit;
+  resetView(): ViewOrbit;
+  orbitDrag(dx?: number, dy?: number): ViewOrbit;
   setEnvironmentMap(source: EnvironmentMapSource | null, options?: EnvironmentMapOptions): Promise<EnvironmentMapInfo>;
   setEnvironmentMapTransform(options?: EnvironmentMapOptions): EnvironmentMapInfo;
   clearEnvironmentMap(): Promise<EnvironmentMapInfo>;
@@ -301,6 +323,9 @@ export interface TouchEventPayload extends TouchPoint {
   id: number;
   pointerType: string;
   time: number;
+  /** Raw client-space coordinates (unclamped CSS pixels), useful for drag/orbit deltas. */
+  clientX: number;
+  clientY: number;
 }
 
 export interface GestureEventPayload extends TouchPoint {
@@ -363,3 +388,22 @@ export const BLUR_FRAG: string;
 export const PRESENT_FRAG: string;
 export const GLASS_FRAG: string;
 export const CAM_FRAG: string;
+export const GLASS3D_VERT: string;
+export const PANEL3D_VERT: string;
+export const GLASS3D_FRAG: string;
+export const PANEL3D_FRAG: string;
+export const BLIT_FRAG: string;
+export const COVER3D_RENDER_SCALE: readonly number[];
+export const MAX_YAW: number;
+export const MAX_PITCH: number;
+export const PANEL_H: number;
+export const FOV_DEG: number;
+export const CAMERA_FIT: number;
+export const BACK_Z: number;
+export const BASE_THICKNESS: number;
+export const MARGIN_RATIO: number;
+export const BEVEL_RATIO: number;
+export const CORNER_RATIO: number;
+export function normalizeCoverMode(mode: unknown): CoverMode | null;
+export function clampOrbit(yawDeg: number, pitchDeg: number): ViewOrbit;
+export function buildCoverGlass3D(w: number, h: number, thickParam: number): Record<string, unknown>;

@@ -15,6 +15,19 @@
     <div class="hw-res-head"><span class="hw-label">逻辑分辨率</span><span class="hw-val" id="hwResInfo"></span></div>
     <div class="hw-res-presets" id="hwResPresets" role="group" aria-label="逻辑分辨率选择"></div>
   </div>
+  <div class="hw-cover" id="hwCover">
+    <div class="hw-row">
+      <label class="hw-label" for="hwCover3D">盖板玻璃渲染</label>
+      <label class="hw-switch" for="hwCover3D"><input id="hwCover3D" type="checkbox"><span>3D PBR</span></label>
+      <span class="hw-val" id="hwCoverMode">2D</span>
+    </div>
+    <div class="hw-row hw-orbit-row">
+      <label class="hw-label" for="hwOrbitYaw">3D 视角</label>
+      <input id="hwOrbitYaw" type="range" min="-58" max="58" step="1" value="0" aria-label="3D 水平视角">
+      <span class="hw-val" id="hwOrbitVal">0° / 0°</span>
+      <button id="hwOrbitReset" type="button">复位</button>
+    </div>
+  </div>
   <div class="hw-body" id="hwBody"></div>
   <div class="hw-foot"><div class="hw-btns"><button id="hwReset" type="button">恢复默认</button><button id="hwClear" type="button">清残影/老化</button></div><span class="hw-hint">长按画面 / H 开关</span></div>
 </div>

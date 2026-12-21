@@ -17,7 +17,8 @@
 - 真实宽色域校准、逐颗灯珠/模组制造公差、32×32 模组拼缝
 - 视角衰减、完整盖板玻璃层、装配错位/旋转/高度误差、压痕 Mura 亮度场
 - 完整盖板玻璃层（独立 `GLASS` Pass）：圆角盖板曲面法线与方向空间环境反射（真实反射向量采样暗室柔光箱 / 透视 2×2 窗格自然光）、可选 **Equirectangular 全景环境贴图反射**（roughness → mip LOD 软化，未传贴图自动回退解析环境）、边缘倒角折射/色散与定向倒角高光、Beer-Lambert 青绿吸收、前后表面双面重影、各向异性 AG 雾面、灰尘/细划痕/指纹油膜；拍屏反光合并进同一玻璃层
-- 性能档位 `low / medium / high`（Web 与 Godot 同语义）：控制反射采样次数与输出分辨率 / DPR 上限
+- **3D PBR 盖板（`pbr3d` 模式，WebGL2 与 Godot 同步）**：真实透视 3D 视口 + 程序化“收边”盖板网格（约 1.8% 小圆角、1.2% 窄圆角倒角、2.6% 玻璃厚度、深色哑光侧边框与 1.6% 黑色丝印边，统一连续法线），GGX 直射高光 + Schlick Fresnel + Equirectangular 全景 IBL + 平面/弯曲法线反射 + 真实光线折射/厚度色散/Beer-Lambert 吸收；支持 `setCoverMode('pbr3d' | '2d')`、`setViewOrbit(yaw, pitch)`、`orbitDrag(dx, dy)` 与画面拖拽旋转，拍屏模式与 `glass=0` 直通同样联动
+- 性能档位 `low / medium / high`（Web 与 Godot 同语义）：控制反射采样次数、3D 视口超采样倍率（0.85 / 1.0 / 1.25×）与输出分辨率 / DPR 上限
 - 拍屏模式：相机 AE/AWB、PWM 条带、滚动快门、ISP 锐化/色度抽样/眩光
 
 **驱动与硬件非理想性**
@@ -50,7 +51,7 @@
 
 - `TouchPanel` 将鼠标 / 触摸 / 手写笔 Pointer Events 映射到当前逻辑分辨率的像素坐标（`x/y` 整数 + `nx/ny` 归一化）
 - `TouchPanel.setResolution(width, height)` 在引擎分辨率切换后同步触摸坐标映射
-- 原始触摸事件：`touch`（`down` / `move` / `up` / `cancel`，含多指 `id` 与 `pointerType`）
+- 原始触摸事件：`touch`（`down` / `move` / `up` / `cancel`，含多指 `id` 与 `pointerType`，并带未钳制的 `clientX/clientY` 便于拖拽旋转 3D 视角）
 - 基础手势：`tap` / `doubleTap` / `longPress`；支持 `inject()` 合成触摸用于脚本与自动化测试
 - 演示页原有“双击切换画面 / 长按开关参数面板”已迁移到 `TouchPanel`，交互语义保持不变
 
@@ -59,6 +60,7 @@
 - `new VirtualCanvas(realCanvas, options)`：传入页面上的真实 canvas，内部自动创建逻辑分辨率 2D 画布与 `LedScreen`；调用方只画 2D，采样、扫描线调度、物理模拟、自动布局和输出到真实 canvas 全部由它接管
 - 2D 上下文带绘制脏标记：只有调用绘制方法后才在下一帧采样提交，内容与上一帧相同时不重复触发扫描线；内部 `willReadFrequently` 避免 GPU 读回停顿
 - 支持 `setResolution()`、`layout()`、`flush()`、`invalidate()`、`step()`、`start()` / `stop()` 与 `dispose()`；演示页 `?virtual=1` 可查看 VirtualCanvas 示例
+- 透传 3D 盖板 API：`setCoverMode()` / `getCoverMode()` / `setViewOrbit()` / `getViewOrbit()` / `resetView()` / `orbitDrag()`；演示页默认使用 `pbr3d`，`?cover=2d` 回退旧 2D 玻璃
 
 ## 快速开始
 
@@ -83,13 +85,15 @@ npm run preview  # 预览 dist/
 │   ├── constants.js           # 默认分辨率、模组尺寸、分辨率校验/预设、调色板、视图枚举
 │   ├── hardware.js            # 硬件参数默认值、范围、按分辨率缩放、URL 参数解析
 │   ├── LedScreen.js           # WebGL2 物理仿真引擎（6 个渲染 Pass + 动态状态）
+│   ├── cover3d.js             # 3D 盖板收边网格构建 + 透视相机/轨道矩阵（移植自 Godot）
 │   ├── VirtualCanvas.js       # 逻辑分辨率虚拟 2D 画布 → LedScreen → 真实 canvas 自动输出
 │   ├── shaders/
 │   │   ├── vertex.js
 │   │   ├── emit.js            # Pass 1: 驱动/校准/BCM/缺陷/热/电源/老化/拖尾 → HDR
 │   │   ├── preprocess.js      # Pass 2–3: 高光降采样 + 4 级 PSF
 │   │   ├── present.js         # Pass 4: 灯珠成像 / 装配 / Mura / Bloom → 线性 HDR 面板
-│   │   ├── glass.js           # Pass 5: 独立盖板玻璃层 + 曝光 / 色调映射
+│   │   ├── glass.js           # Pass 5: 独立 2D 盖板玻璃层 + 曝光 / 色调映射
+│   │   ├── glassPbr3d.js      # Pass 5 (pbr3d): 3D 盖板玻璃 / 面板 / 缩放视口 Blit shader
 │   │   └── camera.js          # Pass 6: 拍屏 + 相机 ISP
 │   ├── driver/
 │   │   ├── dotFont.js         # 1-bit 点阵字体烘焙
@@ -98,13 +102,14 @@ npm run preview  # 预览 dist/
 │   │   └── TouchPanel.js      # 逻辑坐标映射 + 原始触摸 + tap/doubleTap/longPress
 │   └── demo/
 │       ├── main.js            # 演示页入口（默认加载 player.js，?virtual 加载 virtual.js）
-│       ├── player.js          # 原播放页启动、触摸接线、分辨率切换、requestAnimationFrame 调度
-│       ├── virtual.js         # VirtualCanvas 2D 绘制示例（?virtual=1）
+│       ├── player.js          # 原播放页启动、触摸接线、3D 拖拽旋转、分辨率切换、requestAnimationFrame 调度
+│       ├── orbitDrag.js       # 3D 视角拖拽绑定（5px 阈值，区分点按/长按）
+│       ├── virtual.js         # VirtualCanvas 2D 绘制示例（?virtual=1，默认 pbr3d 盖板）
 │       ├── virtualVideo.js    # 虚拟屏幕播放 B 站/直链视频示例（?virtual=1&bili=1）
 │       ├── biliSource.js      # B 站 playurl 解析 + CORS 代理兜底
 │       ├── biliFallback.js    # 默认视频的临时 CDN 直链（部署前刷新）
 │       ├── scenes.js          # 播放页 / 纯色卡 / 驱动测试卡（多分辨率适配）
-│       ├── panel.js           # 硬件参数面板 + 分辨率选择
+│       ├── panel.js           # 中文硬件参数面板 + 分辨率选择 + 3D PBR 开关 / 视角滑杆
 │       ├── assets/studio_env.png  # 演示用 2048×1024 Equirectangular 全景环境贴图
 │       └── styles/            # 页面样式 + 内嵌字体的 @font-face
 ├── tests/                     # Vitest 单元测试（硬件/字体/缓冲/着色器/触摸/分辨率/演示场景/虚拟画布/扫描线/B 站解析）
@@ -174,8 +179,9 @@ led.setHardware({
 
 | 导出 | 说明 |
 | --- | --- |
-| `LedScreen` | WebGL2 物理屏引擎：`getResolution()` / `setResolution()` / `setHardware()` / `getHardware()` / `presentScene()` / `submitFrame()` / `advance()` / `maybeRender()` / `layout()` / `setExposure()` / `clearBurnIn()` / `resetHardware()` / `getState()` / `dispose()` |
-| `VirtualCanvas` | 虚拟画布：`new VirtualCanvas(realCanvas, options)` 后只用 `getContext('2d')` 绘制；自动完成采样、物理渲染、布局与输出。`setResolution()` / `layout()` / `flush()` / `invalidate()` / `step()` / `start()` / `stop()` / `dispose()` |
+| `LedScreen` | WebGL2 物理屏引擎：`getResolution()` / `setResolution()` / `setHardware()` / `getHardware()` / `presentScene()` / `submitFrame()` / `advance()` / `maybeRender()` / `layout()` / `setExposure()` / `clearBurnIn()` / `resetHardware()` / `setEnvironmentMap()` / `setCoverMode()` / `setViewOrbit()` / `orbitDrag()` / `resetView()` / `getState()` / `dispose()` |
+| `VirtualCanvas` | 虚拟画布：`new VirtualCanvas(realCanvas, options)` 后只用 `getContext('2d')` 绘制；自动完成采样、物理渲染、布局与输出。`setResolution()` / `layout()` / `flush()` / `invalidate()` / `step()` / `start()` / `stop()` / `dispose()`，并透传 `setCoverMode()` / `setViewOrbit()` / `orbitDrag()` / `resetView()` / 环境贴图方法 |
+| `buildCoverGlass3D()` / `normalizeCoverMode()` / `clampOrbit()` | 3D 盖板网格与相机数学/参数工具，供测试或自定义渲染复用 |
 | `SceneBuffer` | 包装当前分辨率 RGBA 驱动缓冲：`pixel()` / `rect()` / `clear()` / `copyFrom()` / `drawBitmap()` / `drawText()`（支持 `{ width, height }` 与整数缩放参数） |
 | `TouchPanel` | 逻辑触摸面板：`setResolution()` / `on('touch' \| 'tap' \| 'doubleTap' \| 'longPress')` / `off()` / `inject()` / `dispose()` |
 | `DotFont` | 浏览器端将 10px/12px 字体烘焙为 1-bit 点阵字形；`glyph()` / `textWidth()` / `ready()` |
@@ -185,7 +191,7 @@ led.setHardware({
 | `GW` / `GH` / `MODULE_SIZE` / `MAX_MODULES` / `MODS_X` / `MODS_Y` / `MODS` | 默认分辨率与模组常量 |
 | `RESOLUTION_PRESETS` / `normalizeResolution()` / `parseResolution()` | 分辨率预设、校验与字符串解析 |
 | `VIEW` / `COLORS` | 视图枚举与演示配色 |
-| `EMIT_FRAG` 等着色器源码 | 便于二次开发或移植 |
+| `EMIT_FRAG` / `GLASS_FRAG` / `GLASS3D_FRAG` 等着色器源码 | 便于二次开发或移植 |
 
 > `LedScreen` 的构造需要传入一个 `<canvas>`，且浏览器必须支持 WebGL2；`DotFont` 需要页面先加载演示字体（`src/demo/styles/fonts.css`），或自行提供相同字族名 `Led12` / `Led10` 的字体。
 
@@ -355,8 +361,9 @@ requestAnimationFrame(frame);
 - 如果绕过返回的上下文直接改内部 canvas 像素（例如 `vc.canvas.getContext('2d')` 原生调用），调用 `vc.invalidate()` 标记下一帧重新采样
 - 完整引擎能力仍通过 `vc.led` 使用，例如 `vc.led.setHardware({ daylight: 1 })`、`vc.led.setExposure(...)`、`vc.led.getState()`；`dispose()` 会停止循环、移除 resize 监听并释放 WebGL 资源（不会移除真实 canvas 元素）
 - **全景环境贴图反射**：`vc.setEnvironmentMap(source, { rotation, gain })`（转发到 `LedScreen`），`source` 支持 URL、`HTMLImageElement`、`HTMLCanvasElement`、`ImageBitmap` 或 `ImageData`，返回 `Promise<EnvironmentMapInfo>`；`null` / `vc.clearEnvironmentMap()` 回退到内置解析式环境；`vc.setEnvironmentMapTransform({ rotation, gain })` 可在不重新上传的情况下修改朝向与亮度；`vc.getEnvironmentMap()` 查看状态。也可在构造 options 中传 `environmentMap` / `environmentRotation` / `environmentGain`
-- **性能档位**：构造 options 传 `quality: 'low' | 'medium' | 'high'`（默认 `high`），或运行时 `vc.setQuality(level)` / `vc.getQuality()`。`low`：DPR 上限 1.5、每像素 1 次反射采样（跳过后表面两点重影）；`medium`：DPR 上限 2.5、3 次采样；`high`：DPR 上限 3.5、3 次采样
-- 演示页访问 `?virtual=1` 可查看 VirtualCanvas 2D 绘制示例（`?virtual=1&res=128x256&daylight=1` 等参数同样生效）。演示默认加载内置全景图 `studio_env.png`：`?env=0` 回退解析环境，`?env=<自定义全景图URL>` 替换贴图，`?envRot=90&envGain=1.2` 调整朝向/亮度，`?quality=low|medium|high` 切换性能档位；开启 `daylight` 且未显式指定 `env` 时使用解析窗光（避免与全景图中的窗户重复叠加）
+- **3D PBR 盖板**：构造 options 传 `coverMode: 'pbr3d'`（或 `'3d'` / `'pbr'`；默认 `'2d'`）即启用 3D 收边盖板；运行时 `vc.setCoverMode('pbr3d' | '2d')`、`vc.setViewOrbit(yaw, pitch)`（yaw ±58° / pitch ±36°）、`vc.resetView()`、`vc.orbitDrag(dx, dy)` 与 `vc.getViewOrbit()` 与 `LedScreen` 一致
+- **性能档位**：构造 options 传 `quality: 'low' | 'medium' | 'high'`（默认 `high`），或运行时 `vc.setQuality(level)` / `vc.getQuality()`。`low`：DPR 上限 1.5、每像素 1 次反射采样（跳过后表面两点重影）、3D 视口 0.85× 超采样；`medium`：DPR 上限 2.5、3 次采样、3D 视口 1.0×；`high`：DPR 上限 3.5、3 次采样、3D 视口 1.25× 超采样
+- 演示页访问 `?virtual=1` 可查看 VirtualCanvas 2D 绘制示例（默认 `pbr3d` 盖板，`?cover=2d` 切回 2D 玻璃；鼠标/触摸按住画面拖动可旋转 3D 视角，`window.__virtualCanvas` 可调用 `setViewOrbit()` / `resetView()`）（`?virtual=1&res=128x256&daylight=1` 等参数同样生效）。演示默认加载内置全景图 `studio_env.png`（`?virtual=1` 与默认播放页均如此）：`?env=0` 回退解析环境，`?env=<自定义全景图URL>` 替换贴图，`?envRot=90&envGain=1.2` 调整朝向/亮度，`?quality=low|medium|high` 切换性能档位；开启 `daylight` 且未显式指定 `env` 时使用解析窗光（避免与全景图中的窗户重复叠加）
 - 演示页访问 `?virtual=1&bili=1` 可让虚拟画布播放一段 B 站竖屏视频：`<video crossorigin="anonymous">` → `ctx.drawImage(video)` → VirtualCanvas → LED 物理屏；`?virtual=1&bvid=BV号` 可换视频，`?virtual=1&video=<允许跨域的 MP4 地址>` 可播放任意直链。轻点画面播放/暂停，长按画面开/关声音
 
 ## 硬件参数
@@ -396,10 +403,11 @@ URL 查询参数使用兼容原型的短别名，例如：
 - `Space`：播放 / 暂停
 - `C`：切换拍屏模式
 - 长按画面 / `H`：打开/关闭硬件参数面板；`Esc` 关闭（画面长按由 `TouchPanel` 的 `longPress` 驱动）
+- **3D 盖板（演示默认开启）**：在画面按住拖动（鼠标/触屏均可，5px 起转）旋转 3D 视角；面板顶部「盖板玻璃渲染」可在 `3D PBR` / `2D` 间切换，拖动「3D 视角」滑杆或点「复位」回正。`?cover=2d` 强制旧 2D 玻璃，`?cover=3d` 强制 3D，`?yaw=-30&pitch=5` 设置初始视角；`window.__led.setCoverMode()` / `setViewOrbit()` / `orbitDrag()` / `resetView()` 也可脚本控制
 - 面板顶部“逻辑分辨率”：切换 `64×128` / `128×128` / `128×256` / `256×256` / `256×512`，同时更新 URL `?res=`
 - `window.__led`：调试接口，保留原型的 `getState()` / `setHardware()` / `setPos()` / `setView()` / `setExposure()` / `setCamera()` / `clearBurnIn()` / `openPanel()` 等方法，并新增 `getResolution()` / `setResolution('256x256')`
-- URL 加 `?virtual=1`：切到 `VirtualCanvas` 2D 绘制示例（点击画面播放/暂停；`window.__virtualCanvas` 为虚拟画布实例，`window.__setVirtualHardware(patch)` 可调硬件参数）
-- URL 加 `?virtual=1&bili=1`：虚拟屏幕播放 B 站竖屏视频（`?bvid=BV...` 换视频，`?video=MP4直链` 换任意可跨域视频）；轻点播放/暂停，长按开/关声音。`window.__biliState()` 可查看解析/播放状态
+- URL 加 `?virtual=1`：切到 `VirtualCanvas` 2D 绘制示例（默认 `pbr3d` 盖板；点击画面播放/暂停，按住拖动旋转 3D 视角；`window.__virtualCanvas` 为虚拟画布实例，`window.__setVirtualHardware(patch)` 可调硬件参数）
+- URL 加 `?virtual=1&bili=1`：虚拟屏幕播放 B 站竖屏视频（`?bvid=BV...` 换视频，`?video=MP4直链` 换任意可跨域视频）；轻点播放/暂停，长按开/关声音，按住拖动旋转 3D 视角。`window.__biliState()` 可查看解析/播放状态
 
 ## 盖板玻璃层
 
@@ -418,6 +426,30 @@ URL 查询参数使用兼容原型的短别名，例如：
 ![盖板玻璃层 v2：方向空间环境反射改前 / 改后对比](docs/glass-v2-before-after.png)
 
 初版（v5）相对原始实现的玻璃层对比见 [`docs/glass-before-after.png`](docs/glass-before-after.png)。
+
+### 3D PBR 盖板（WebGL2 与 Godot 同步）
+
+`pbr3d` 模式把盖板玻璃升级为真实 3D 几何 + 透视相机渲染（与 Godot `LedGlassPBR3D` 一一对应；收边前后对比见 [`docs/glass-pbr3d-comparison.png`](docs/glass-pbr3d-comparison.png)）：
+
+- **收边几何**：`src/cover3d.js` 按与 Godot `_rebuild_geometry()` 相同的算法生成 23 环 × 64 点主壳（平面 + 窄弧边 + 相切窄倒角 + 深色侧壁连续法线）、背面扇面与正面中心扇面（3 个 surface，共 1602 顶点）；`BACK_Z=0.010`、`BASE_THICKNESS=0.026`、`MARGIN_RATIO=0.010`、`BEVEL_RATIO=0.012`、`CORNER_RATIO=0.018`、`FACE_TILT_TARGET=0.42`、`CURVE_BAND_RATIO=0.30` 等常量与 Godot 完全一致，弧边宽度取 `min(0.30*face_half, 0.75*outer_r)` 以避免小圆角处对角折面
+- **WebGL2 真实 3D Pass**：`LedScreen` 在 Pass 5 用独立 `RGBA8 + DEPTH_COMPONENT16` 离屏目标（按质量档位超采样 0.85× / 1.0× / 1.25×）先绘制 z=0 的 LED 面板背板，再以 `gl.frontFace(gl.CW)` + 背面剔除绘制深色边框/倒角/弧边/平面玻璃壳体，最后 Blit 到画布或 `viewT`（拍屏模式继续走 `CAM` Pass）。相机垂直 FOV 24°、`CAMERA_FIT=1.025`、`near=0.05/far=50`，板体按 Godot YXZ 欧拉顺序 `Ry(yaw) * Rx(pitch)` 旋转，镜头固定在 `(0, 0, dist)`；背景清屏色 `#070b16`
+- **着色器**：`src/shaders/glassPbr3d.js` 逐项移植 Godot 的 `led_glass_pbr3d.gdshader`（`u_bevel_w`/`u_back_z`/`u_base_thickness`、`front_k`/`frit` 黑色丝印边、`frame_col` 深色哑光边框、GGX 三灯直射、Fresnel F0=0.04、全景 IBL + 解析环境回退、二次重影反射、IOR 1.5 折射与 RGB 色散、Beer-Lambert 吸收、AG 雾度、灰尘/划痕/指纹散射、曝光/色调映射/gamma）；UV 适配 WebGL 纹理左下原点（`p.y / h + 0.5`），折射与面板方向与 Godot 一致
+- **状态与 API**：`LedScreen` / `VirtualCanvas` 提供 `setCoverMode('pbr3d' | '2d')`（别名 `pbr` / `3d`）、`getCoverMode()`、`setViewOrbit(yaw, pitch)`、`getViewOrbit()`、`resetView()`、`orbitDrag(dx, dy)`；`getState()` 增加 `coverMode` 与 `viewOrbit`；`glass <= 0.0005` 时隐藏玻璃壳体只渲染面板背板（与 Godot 可见性规则一致）。库默认 `2d` 保持兼容；JS 演示页默认 `pbr3d` 并加载内置全景图，`?cover=2d` 可回退
+- **拖拽与面板**：演示页 `bindOrbitDrag()` 在 5px 移动后开始调用 `orbitDrag()`（`px_scale = clamp(cssWidth / 336, 0.5, 2.5)`，`yaw += dx * 0.22 * px`，`pitch += dy * 0.18 * px`），并区分点按/长按（虚拟画布轻点播放/暂停、长按静音不会被拖拽误触）；硬件面板顶部新增中文「盖板玻璃渲染」开关与「3D 视角」滑杆/复位，与 Godot 右侧面板操作一致。拍屏模式（`camera=1`）下 3D 视口先 Blit 到 `viewT` 再由 `CAM` 处理；`glass=0` 时 `pbr3d` 正确输出面板背板
+
+```js
+import { VirtualCanvas } from './src/index.js';
+
+const vc = new VirtualCanvas(document.querySelector('#gl'), { coverMode: 'pbr3d' });
+vc.setViewOrbit(-30, 4);      // 查看右侧薄边/倒角（yaw ±58° / pitch ±36°）
+vc.orbitDrag(12, -3);         // 拖拽增量（CSS 像素）
+vc.resetView();               // 回正
+vc.setCoverMode('2d');        // 退回旧 2D 解析玻璃
+```
+
+> 说明：Web 端以 3D 视口 1.25× 超采样近似 Godot 的高质量 MSAA 2×，不单独创建多重采样 renderbuffer；两端几何、相机、着色公式、参数与状态语义保持一致。
+
+![3D PBR 盖板玻璃：Godot 4.8 与 WebGL2 收边版对比](docs/web-glass-pbr3d.png)
 
 ### 环境贴图与性能档位（Web + Godot）
 
@@ -464,15 +496,17 @@ await vc.clearEnvironmentMap();                             // 回退解析式�
 2. **PRE**（`width/2 × height/2`）：高光阈值提取 + 降采样
 3. **BLUR**（`width/2 × height/2` 逐级缩小，共 4 级）：可分离高斯 PSF 模拟封装/盖板/镜头溢光
 4. **PRESENT**（输出分辨率 → `panelT`）：盖板折射视差、SMD 三芯片几何、装配误差、Mura、模组拼缝、视角、Bloom 合成与色域回转，只输出线性 HDR 面板光
-5. **GLASS**（输出分辨率 → 画布或 `viewT`）：完整盖板玻璃层（折射/吸收/菲涅尔反射/双面重影/AG 雾度/表面瑕疵/边缘倒角），最后统一做曝光、色调映射与 gamma
+5. **GLASS / 3D PBR**（输出分辨率 → 画布或 `viewT`）：`2d` 模式为完整 2D 解析盖板玻璃层（折射/吸收/菲涅尔反射/双面重影/AG 雾度/表面瑕疵/边缘倒角）；`pbr3d` 模式先以 0.85× / 1.0× / 1.25× 视口渲染 3D 玻璃壳体 + 面板背板并 Blit，最后统一做曝光、色调映射与 gamma
 6. **CAM**（可选）：采样 `viewT`，完成拍屏模式下的 AE/AWB、滚动 PWM 条带、电源纹波、色度抽样与眩光
 
 动态状态在 CPU 侧维护（`modsX×modsY` 模组热场、电源负载/压降、扫频相位、烧屏缓冲、相机 ISP），只在物理事件需要时重绘（行扫描、BCM、拍屏、闪烁、热漂、纹波、拖尾等），静态画面不会持续占用 GPU。
 
 ## 工程化与回归保护
 
-- `npm test`：84 个单元测试（12 个测试文件），覆盖硬件默认值/钳制/URL 参数（含 `res` 与玻璃分项）、多分辨率常量/校验/预设、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制与缩放、演示场景多分辨率适配、着色器关键回归点与分辨率 uniform、独立 GLASS Pass 契约与方向空间环境反射契约、Equirectangular 环境贴图 / 性能档位的 Web+Godot 双端契约、TouchPanel 坐标映射/多指/手势/合成输入/分辨率同步、VirtualCanvas 脏帧采样/提交/布局/分辨率切换/生命周期、行扫描连续帧防饥饿、B 站 playurl 解析与代理兜底
+- `npm test`：103 个单元测试（14 个测试文件），覆盖硬件默认值/钳制/URL 参数（含 `res` 与玻璃分项）、多分辨率常量/校验/预设、1-bit 字体阈值与裁剪坐标、SceneBuffer 绘制与缩放、演示场景多分辨率适配、着色器关键回归点与分辨率 uniform、独立 GLASS Pass 契约与方向空间环境反射契约、Equirectangular 环境贴图 / 性能档位的 Web+Godot 双端契约、3D PBR 收边盖板几何/相机/shader/API 与 Godot 源码 parity、3D 拖拽绑定、TouchPanel 坐标映射/多指/手势/合成输入/分辨率同步、VirtualCanvas 脏帧采样/提交/布局/分辨率切换/生命周期、行扫描连续帧防饥饿、B 站 playurl 解析与代理兜底
 - `tests/glass.test.js`：验证盖板玻璃默认值/范围/URL 别名/钳制，以及 `PRESENT` 只输出线性 HDR、`GLASS` 包含全部物理阶段和 `glass=0` 直通、反射向量与方向空间环境采样契约、`CAM` 不再写死旧斜向反光
+- `tests/cover3d.test.js`：验证 3D PBR 盖板 shader 的收边 frame/frit/GGX/IBL/折射/色散/吸收公式与 Godot 源码常量一致、23 环 64 点收边网格顶点/法线/面板背板几何、相机 fit 与 YXZ 轨道矩阵、`setCoverMode`/`setViewOrbit`/`orbitDrag` 钳制语义、WebGL2 深度/剔除/缩放视口/pass-5 分支接线与 TypeScript 类型
+- `tests/orbitDrag.test.js`：验证 5px 拖拽阈值、累计/增量 delta 转发、多指隔离、2D 模式不触发、点按/长按拖拽标记与取消订阅
 - `tests/envMap.test.js`：验证 Web 与 Godot 玻璃 shader 的 `uEnvMap` / `u_env_map` 采样公式、mip LOD、线性化增益与解析 fallback 分支一致；`LedScreen` / `VirtualCanvas` / Godot `LedScreen` / `LedVirtualCanvas` 的环境贴图 API、参数钳制、mipmap 生成与清空回退；`low / medium / high` 性能档位在双端 shader 与 API 中语义一致
 - `tests/resolution.test.js`：验证 32 倍数校验、模组数上限、预设表与 `parseResolution()` 格式
 - `tests/demoScenes.test.js`：验证五种预设及任意合法分辨率下三个演示场景均可绘制并填满缓冲
@@ -487,7 +521,7 @@ await vc.clearEnvironmentMap();                             // 回退解析式�
 
 - `LedVirtualCanvas`：逻辑分辨率 `SubViewport` 虚拟画布 + 内嵌 `LedScreen`；只需写 `draw_callback` 做 2D 绘制，或向 `get_canvas_root()` 挂载节点。
 - `LedScreen`：接收任意 `Texture2D`（`ViewportTexture` / `ImageTexture` / 视频帧等），提供多分辨率 LED + 玻璃 + 拍屏物理渲染；`set_environment_map(texture, rotation_deg, gain)` / `set_environment_map_transform(...)` / `clear_environment_map()` / `get_environment_map()` 与 `set_quality("low"|"medium"|"high")` 与 Web 端同语义。
-- **3D PBR 盖板（Godot 先行实验分支 `feat/glass-pbr3d-godot`）**：新增 `LedGlassPBR3D`（独立 3D `SubViewport` + 程序化“收边”盖板网格 + GGX/Fresnel/全景反射/真实光线折射与厚度色散），通过 `set_cover_mode("pbr3d" | "2d")` 与旧版 2D 玻璃切换（库默认仍为 `2d`，Demo 默认开启 3D）；盖板采用贴近真实 LED 屏的薄边造型——约 1.8% 小圆角、1.2% 窄圆角倒角、2.6% 玻璃厚度、深色哑光侧边框与 1.6% 黑色丝印/遮光边，正面/弧边/倒角/侧壁统一连续法线，斜视时不再出现厚玻璃侧壁的多道亮棱。支持 `set_view_orbit(yaw, pitch)` / `reset_view()`，Demo 中可按住画面拖动（全局指针捕获，鼠标/触屏均可）或使用右侧「3D 视角」滑杆旋转查看薄边与倒角高光，面板「复位」或双击回正。WebGL 端暂未同步，待 Godot 版验收后再决定移植或回退。详见 [`godot/README.md`](./godot/README.md)。
+- **3D PBR 盖板（Godot 先行、WebGL2 已同步）**：`LedGlassPBR3D`（Godot）/ `src/cover3d.js` + `src/shaders/glassPbr3d.js` + `LedScreen` 3D Pass（WebGL2）共用同一套收边几何与 PBR 着色：约 1.8% 小圆角、1.2% 窄圆角倒角、2.6% 玻璃厚度、深色哑光侧边框与 1.6% 黑色丝印/遮光边，正面/弧边/倒角/侧壁统一连续法线，斜视时不再出现厚玻璃侧壁的多道亮棱。库默认仍为 `2d`，双端 Demo 默认开启 3D；Godot 用 `set_cover_mode("pbr3d" | "2d")` / `set_view_orbit(yaw, pitch)` / `reset_view()`，Web 用 `setCoverMode('pbr3d' | '2d')` / `setViewOrbit(yaw, pitch)` / `resetView()`。Demo 中按住画面拖动（鼠标/触摸均可）或使用面板「3D 视角」滑杆旋转查看薄边与倒角高光，面板「复位」回正；Godot Demo 还支持双击回正（Web 播放页保留原有双击切换测试画面的玩法，复位通过面板按钮/API 完成）。详见 [`godot/README.md`](./godot/README.md)。
 - 完整管线：行扫描揭露（`driverDelay` 斜切）→ 烧屏累积 → EMIT（PWM/BCM/打散、缺陷、公差、二维热场 RC+扩散、IR 压降/纹波、热点老化、响应拖尾）→ 4 级 HDR Bloom → PRESENT（三芯片灯珠、装配、Mura、视角、邻格串扰、4 级 Bloom）→ GLASS（盖板/自然光/AG 雾度）→ 可选 CAM 拍屏 ISP。
 - 运行 Demo：用 Godot 4.8 打开 `godot/project.godot`，或执行 `godot --path godot`；逻辑测试 `godot --headless --path godot --script res://tests/smoke_test.gd`，OpenGL 渲染测试 `godot --path godot --rendering-driver opengl3 --script res://tests/render_test.gd`。
 - API、参数支持表、测试与实现差异见 [`godot/README.md`](./godot/README.md)。

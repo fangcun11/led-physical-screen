@@ -16,7 +16,10 @@ vi.mock('../src/LedScreen.js', () => {
       this.calls = {
         advance: [], submitFrame: [], maybeRender: [], layout: [], setResolution: [], dispose: 0,
         envMap: [], envTransform: [], envClear: 0, quality: [],
+        coverMode: [], viewOrbit: [], resetView: 0, orbitDrag: [],
       };
+      this.coverMode = '2d';
+      this.viewOrbit = { yaw: 0, pitch: 0 };
       this.envInfo = { enabled: true, rotation: 0, gain: 1, width: 2048, height: 1024, maxLod: 11 };
       created.push(this);
     }
@@ -35,6 +38,12 @@ vi.mock('../src/LedScreen.js', () => {
     getEnvironmentMap() { return this.envInfo; }
     setQuality(level) { this.calls.quality.push(level); return level; }
     getQuality() { return 'high'; }
+    setCoverMode(mode) { this.calls.coverMode.push(mode); this.coverMode = mode; return mode; }
+    getCoverMode() { return this.coverMode; }
+    setViewOrbit(yaw, pitch) { this.calls.viewOrbit.push([yaw, pitch]); this.viewOrbit = { yaw, pitch }; return { ...this.viewOrbit }; }
+    getViewOrbit() { return { ...this.viewOrbit }; }
+    resetView() { this.calls.resetView += 1; this.viewOrbit = { yaw: 0, pitch: 0 }; return { ...this.viewOrbit }; }
+    orbitDrag(dx, dy) { this.calls.orbitDrag.push([dx, dy]); return { ...this.viewOrbit }; }
     advance(dt) { this.calls.advance.push(dt); }
     submitFrame(rgba, now) {
       this.calls.submitFrame.push({ rgba: new Uint8ClampedArray(rgba), now });
@@ -384,6 +393,22 @@ describe('VirtualCanvas', () => {
     expect(vc.getEnvironmentMap()).toBe(led.envInfo);
     await expect(vc.clearEnvironmentMap()).resolves.toMatchObject({ enabled: false });
     expect(led.calls.envClear).toBe(1);
+    vc.dispose();
+  });
+
+  it('forwards 3D cover mode and orbit controls to LedScreen', () => {
+    const { vc, led } = setup({ autoStart: false, coverMode: 'pbr3d' });
+    expect(led.options.coverMode).toBe('pbr3d');
+    expect(vc.setCoverMode('2d')).toBe('2d');
+    expect(vc.getCoverMode()).toBe('2d');
+    expect(vc.setViewOrbit(-45, 12)).toEqual({ yaw: -45, pitch: 12 });
+    expect(vc.getViewOrbit()).toEqual({ yaw: -45, pitch: 12 });
+    expect(vc.orbitDrag(10, -4)).toEqual({ yaw: -45, pitch: 12 });
+    expect(vc.resetView()).toEqual({ yaw: 0, pitch: 0 });
+    expect(led.calls.coverMode).toEqual(['2d']);
+    expect(led.calls.viewOrbit).toEqual([[-45, 12]]);
+    expect(led.calls.orbitDrag).toEqual([[10, -4]]);
+    expect(led.calls.resetView).toBe(1);
     vc.dispose();
   });
 

@@ -1,4 +1,5 @@
 import { TouchPanel } from '../input/TouchPanel.js';
+import { bindOrbitDrag } from './orbitDrag.js';
 import { DEFAULT_BILI, resolveBiliPlayUrl } from './biliSource.js';
 import { BILI_FALLBACK_URL } from './biliFallback.js';
 
@@ -272,7 +273,9 @@ export function startVideoDemo(vc, params) {
   }
 
   const touch = new TouchPanel(vc.displayCanvas, { width: vc.width, height: vc.height });
+  const orbit = bindOrbitDrag(touch, vc.displayCanvas, vc);
   touch.on('tap', () => {
+    if (orbit.consumeDrag()) return;
     if (mode === 'error') {
       autoRefreshes = 0;
       if (directVideo) setSource(directVideo);
@@ -285,6 +288,7 @@ export function startVideoDemo(vc, params) {
     needsDraw = true;
   });
   touch.on('longPress', () => {
+    if (orbit.draggedSincePress()) return;
     if (mode !== 'ready') return;
     video.muted = !video.muted;
     if (!video.muted) playSafely();
@@ -294,6 +298,7 @@ export function startVideoDemo(vc, params) {
   window.__virtualCanvas = vc;
   window.__biliVideo = video;
   window.__biliTouch = touch;
+  window.__biliOrbit = orbit;
   window.__biliState = () => ({
     mode,
     errorDetail,

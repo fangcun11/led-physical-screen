@@ -119,6 +119,8 @@ export class TouchPanel {
       y: py,
       nx: this.width > 1 ? px / (this.width - 1) : 0,
       ny: this.height > 1 ? py / (this.height - 1) : 0,
+      clientX: px,
+      clientY: py,
       id,
       pointerType: options.pointerType || 'synthetic',
       time,
@@ -185,21 +187,21 @@ export class TouchPanel {
 
     const time = this._now();
     const point = this._mapClient(e.clientX, e.clientY);
+    const clientX = finiteOr(e.clientX, point.x);
+    const clientY = finiteOr(e.clientY, point.y);
     const payload = {
       type,
       x: point.x,
       y: point.y,
       nx: point.nx,
       ny: point.ny,
+      clientX,
+      clientY,
       id,
       pointerType,
       time,
     };
-    const meta = {
-      clientX: finiteOr(e.clientX, point.x),
-      clientY: finiteOr(e.clientY, point.y),
-      time,
-    };
+    const meta = { clientX, clientY, time };
     this._processPointer(type, payload, meta);
   }
 

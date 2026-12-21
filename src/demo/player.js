@@ -7,6 +7,9 @@ import { TouchPanel } from '../input/TouchPanel.js';
 import { parseHardwareQuery } from '../hardware.js';
 import { parseResolution } from '../constants.js';
 import { initHardwarePanel } from './panel.js';
+import { bindOrbitDrag } from './orbitDrag.js';
+import { normalizeCoverMode } from '../cover3d.js';
+import studioEnvUrl from './assets/studio_env.png';
 import {
   DUR,
   buildPlayerBackground,
@@ -17,11 +20,17 @@ import {
 
 const canvas = document.getElementById('gl');
 const initialQuery = parseHardwareQuery(location.search);
+const pageParams = new URLSearchParams(location.search);
+const initialCoverMode = pageParams.get('cover') === '0'
+  ? '2d'
+  : (normalizeCoverMode(pageParams.get('cover')) || 'pbr3d');
 
 let panel = null;
 let led;
+let orbit = null;
 try {
   const screenOptions = {
+    coverMode: initialCoverMode,
     onHardwareChange() {
       if (panel) panel.sync();
     },
@@ -29,6 +38,15 @@ try {
   if (initialQuery.resolution) {
     screenOptions.width = initialQuery.resolution.width;
     screenOptions.height = initialQuery.resolution.height;
+  }
+  const envParam = pageParams.get('env');
+  const daylightOn = Number(initialQuery.patch.daylight) > 0.2;
+  const wantEnv = envParam ? envParam !== '0' : !daylightOn;
+  if (wantEnv) {
+    screenOptions.environmentMap = envParam && envParam !== '1' ? envParam : studioEnvUrl;
+    screenOptions.environmentRotation = Number(pageParams.get('envRot') || 0) || 0;
+    const gain = Number(pageParams.get('envGain') || 1);
+    screenOptions.environmentGain = Number.isFinite(gain) && gain > 0 ? gain : 1;
   }
   led = new LedScreen(canvas, screenOptions);
 } catch (error) {
@@ -95,6 +113,9 @@ function applyQuery() {
   const { patch, view, exposure } = initialQuery;
   if (view !== null) viewMode = view;
   if (exposure !== null) led.setExposure(exposure);
+  if (pageParams.has('yaw') || pageParams.has('pitch')) {
+    led.setViewOrbit(Number(pageParams.get('yaw') || 0), Number(pageParams.get('pitch') || 0));
+  }
   if (Object.keys(patch).length) led.setHardware(patch);
 }
 
@@ -114,8 +135,10 @@ touch.on('doubleTap', () => {
   if (!panel.isOpen()) cycleView();
 });
 touch.on('longPress', () => {
+  if (orbit && orbit.draggedSincePress()) return;
   panel.setOpen(!panel.isOpen());
 });
+orbit = bindOrbitDrag(touch, canvas, led);
 
 window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyH') {
@@ -146,6 +169,7 @@ let keyNow = '';
 let lastT = performance.now();
 
 function tick(now) {
+  if (panel) panel.syncOrbit();
   const dt = Math.min(0.1, Math.max(0, (now - lastT) / 1000));
   lastT = now;
   if (playing) pos = (pos + dt * 1000) % DUR;
@@ -199,7 +223,14 @@ window.__led = {
   },
   setCamera(v) { return led.setHardware({ camera: v ? 1 : 0 }); },
   clearBurnIn() { led.clearBurnIn(); },
-  openPanel(v) { panel.setOpen(v === undefined ? true : !!v); },
+  openPanel(v) { panel.setOpen(v === undefined ? true : !!v); panel.syncOrbit(); },
+  setCoverMode(mode) { const r = led.setCoverMode(mode); panel.syncOrbit(); return r; },
+  getCoverMode() { return led.getCoverMode(); },
+  getEnvironmentMap() { return led.getEnvironmentMap(); },
+  setViewOrbit(yaw, pitch) { const r = led.setViewOrbit(yaw, pitch); panel.syncOrbit(); return r; },
+  getViewOrbit() { return led.getViewOrbit(); },
+  resetView() { const r = led.resetView(); panel.syncOrbit(); return r; },
+  orbitDrag(dx, dy) { const r = led.orbitDrag(dx, dy); panel.syncOrbit(); return r; },
   getState() {
     return {
       pos,

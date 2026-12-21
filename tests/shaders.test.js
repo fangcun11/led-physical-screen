@@ -1,11 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import {
   VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, GLASS_FRAG, CAM_FRAG,
+  GLASS3D_VERT, PANEL3D_VERT, GLASS3D_FRAG, PANEL3D_FRAG, BLIT_FRAG,
 } from '../src/shaders/index.js';
 
 describe('shader sources', () => {
   it('all fragment shaders are GLSL ES 3.00', () => {
-    for (const [name, src] of Object.entries({ VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, GLASS_FRAG, CAM_FRAG })) {
+    for (const [name, src] of Object.entries({
+      VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, GLASS_FRAG, CAM_FRAG,
+      GLASS3D_VERT, PANEL3D_VERT, GLASS3D_FRAG, PANEL3D_FRAG, BLIT_FRAG,
+    })) {
       expect(src.startsWith('#version 300 es'), name).toBe(true);
     }
   });

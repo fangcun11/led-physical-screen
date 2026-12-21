@@ -72,12 +72,15 @@ describe('TouchPanel', () => {
     expect(target.captureLog).toEqual([['capture', 7]]);
     expect(raw[0]).toMatchObject({
       type: 'down', x: 0, y: 0, nx: 0, ny: 0, id: 7, pointerType: 'pen',
+      clientX: 100, clientY: 50,
     });
 
     target.dispatch('pointermove', { clientX: 355.5, clientY: 561.9, pointerId: 7 });
     expect(raw[1].type).toBe('move');
     expect(raw[1].x).toBe(127);
     expect(raw[1].y).toBe(255);
+    expect(raw[1].clientX).toBe(355.5);
+    expect(raw[1].clientY).toBe(561.9);
     expect(raw[1].nx).toBeCloseTo(0.998046, 5);
     expect(raw[1].ny).toBeCloseTo(0.999804, 5);
 

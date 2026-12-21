@@ -2,6 +2,22 @@
  * LED Physical Screen — public library entry.
  */
 export { LedScreen, QUALITY_LEVELS } from './LedScreen.js';
+export {
+  buildCoverGlass3D,
+  normalizeCoverMode,
+  clampOrbit,
+  COVER3D_RENDER_SCALE,
+  MAX_YAW,
+  MAX_PITCH,
+  PANEL_H,
+  FOV_DEG,
+  CAMERA_FIT,
+  BACK_Z,
+  BASE_THICKNESS,
+  MARGIN_RATIO,
+  BEVEL_RATIO,
+  CORNER_RATIO,
+} from './cover3d.js';
 export { VirtualCanvas } from './VirtualCanvas.js';
 export { SceneBuffer } from './driver/SceneBuffer.js';
 export { TouchPanel, TOUCH_EVENTS } from './input/TouchPanel.js';
@@ -46,4 +62,9 @@ export {
   PRESENT_FRAG,
   GLASS_FRAG,
   CAM_FRAG,
+  GLASS3D_VERT,
+  PANEL3D_VERT,
+  GLASS3D_FRAG,
+  PANEL3D_FRAG,
+  BLIT_FRAG,
 } from './shaders/index.js';

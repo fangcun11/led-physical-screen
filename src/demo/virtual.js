@@ -2,6 +2,8 @@ import { VirtualCanvas } from '../VirtualCanvas.js';
 import { TouchPanel } from '../input/TouchPanel.js';
 import { parseHardwareQuery } from '../hardware.js';
 import { startVideoDemo } from './virtualVideo.js';
+import { bindOrbitDrag } from './orbitDrag.js';
+import { normalizeCoverMode } from '../cover3d.js';
 import studioEnvUrl from './assets/studio_env.png';
 
 function createVirtualCanvas(canvas) {
@@ -12,7 +14,13 @@ function createVirtualCanvas(canvas) {
   if (Object.keys(query.patch).length) options.hardware = query.patch;
   if (query.exposure !== null) options.exposure = query.exposure;
   if (params.get('quality')) options.quality = params.get('quality');
+  options.coverMode = params.get('cover') === '0'
+    ? '2d'
+    : (normalizeCoverMode(params.get('cover')) || 'pbr3d');
   const vc = new VirtualCanvas(canvas, options);
+  if (params.has('yaw') || params.has('pitch')) {
+    vc.setViewOrbit(Number(params.get('yaw') || 0), Number(params.get('pitch') || 0));
+  }
 
   /* 盖板玻璃环境贴图：默认加载内置 studio 全景图；?env=0 回退解析环境，?env=<url> 使用自定义全景图。
      可选 &envRot=<度>&envGain=<倍率> 调整全景朝向与亮度。
@@ -44,12 +52,14 @@ function createVirtualCanvas(canvas) {
 function startCanvasDemo(vc) {
   const ctx = vc.getContext('2d');
   const touch = new TouchPanel(vc.displayCanvas, { width: vc.width, height: vc.height });
+  const orbit = bindOrbitDrag(touch, vc.displayCanvas, vc);
   let playing = true;
   let elapsed = 0;
   let lastNow = null;
   let needsDraw = true;
 
   touch.on('tap', () => {
+    if (orbit.consumeDrag()) return;
     playing = !playing;
     needsDraw = true;
   });
@@ -208,6 +218,8 @@ function startCanvasDemo(vc) {
 
   window.__virtualCanvas = vc;
   window.__touch = touch;
+  window.__orbit = orbit;
+  window.__virtualState = () => ({ playing });
   window.__setVirtualHardware = (patch) => vc.led.setHardware(patch);
   requestAnimationFrame(frame);
   touch.setResolution(vc.width, vc.height);

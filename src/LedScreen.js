@@ -9,7 +9,12 @@ import {
 } from './hardware.js';
 import {
   VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, GLASS_FRAG, CAM_FRAG,
+  GLASS3D_VERT, GLASS3D_FRAG, PANEL3D_VERT, PANEL3D_FRAG, BLIT_FRAG,
 } from './shaders/index.js';
+import {
+  COVER3D_RENDER_SCALE, BACK_Z, BASE_THICKNESS, PANEL_H,
+  normalizeCoverMode, clampOrbit, buildCoverGlass3D, coverCameraMatrices,
+} from './cover3d.js';
 
 /** Performance presets shared with the Godot port: low / medium / high. */
 export const QUALITY_LEVELS = Object.freeze(['low', 'medium', 'high']);
@@ -72,6 +77,13 @@ export class LedScreen {
       : DEFAULT_EXPOSURE;
     const initialQuality = qualityIndex(options.quality);
     this._qualityIndex = initialQuality === null ? 2 : initialQuality;
+    const initialCoverMode = normalizeCoverMode(options.coverMode);
+    this._coverMode = initialCoverMode || '2d';
+    this._coverYaw = 0;
+    this._coverPitch = 0;
+    this._cover3dT = null;
+    this._coverBuiltKey = '';
+    this._coverGeom = null;
 
     this.LIN_LUT = new Float32Array(256);
     for (let i = 0; i < 256; i++) this.LIN_LUT[i] = Math.pow(i / 255, 2.2);
@@ -86,6 +98,9 @@ export class LedScreen {
       present: this._makeProgram(PRESENT_FRAG),
       glass: this._makeProgram(GLASS_FRAG),
       cam: this._makeProgram(CAM_FRAG),
+      glass3d: this._makeProgram(GLASS3D_FRAG, GLASS3D_VERT),
+      panel3d: this._makeProgram(PANEL3D_FRAG, PANEL3D_VERT),
+      blit: this._makeProgram(BLIT_FRAG),
     };
     this._initUniforms();
 
@@ -224,11 +239,66 @@ export class LedScreen {
     }
     this.viewT = null;
     this.panelT = null;
+    this._createCover3DResources();
+  }
+
+  _createCover3DResources() {
+    const gl = this.gl;
+    if (!gl) return;
+    this._cover3dT = null;
+    this._coverBuiltKey = '';
+
+    /* Glass shell VAO (interleaved pos + normal; dynamic geometry upload). */
+    this._coverGlassVao = gl.createVertexArray();
+    this._coverGlassVbo = gl.createBuffer();
+    this._coverGlassIbo = gl.createBuffer();
+    gl.bindVertexArray(this._coverGlassVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._coverGlassVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._coverGlassIbo);
+
+    /* Panel backdrop quad VAO (interleaved pos + uv). */
+    this._coverPanelVao = gl.createVertexArray();
+    this._coverPanelVbo = gl.createBuffer();
+    this._coverPanelIbo = gl.createBuffer();
+    gl.bindVertexArray(this._coverPanelVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._coverPanelVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._coverPanelIbo);
+
+    gl.bindVertexArray(this.vao);
+  }
+
+  _deleteCover3DResources() {
+    const gl = this.gl;
+    if (!gl) return;
+    if (this._cover3dT) {
+      gl.deleteFramebuffer(this._cover3dT.fbo);
+      gl.deleteTexture(this._cover3dT.tex);
+      if (this._cover3dT.depth) gl.deleteRenderbuffer(this._cover3dT.depth);
+      this._cover3dT = null;
+    }
+    if (this._coverGlassVbo) gl.deleteBuffer(this._coverGlassVbo);
+    if (this._coverGlassIbo) gl.deleteBuffer(this._coverGlassIbo);
+    if (this._coverGlassVao) gl.deleteVertexArray(this._coverGlassVao);
+    if (this._coverPanelVbo) gl.deleteBuffer(this._coverPanelVbo);
+    if (this._coverPanelIbo) gl.deleteBuffer(this._coverPanelIbo);
+    if (this._coverPanelVao) gl.deleteVertexArray(this._coverPanelVao);
+    this._coverGlassVbo = this._coverGlassIbo = this._coverGlassVao = null;
+    this._coverPanelVbo = this._coverPanelIbo = this._coverPanelVao = null;
+    this._coverBuiltKey = '';
   }
 
   _deleteRenderResources() {
     const gl = this.gl;
     if (!gl) return;
+    this._deleteCover3DResources();
     for (const target of [this.emitA, this.emitB, this.viewT, this.panelT]) {
       if (!target) continue;
       gl.deleteFramebuffer(target.fbo);
@@ -264,10 +334,10 @@ export class LedScreen {
     return shader;
   }
 
-  _makeProgram(fragmentSrc) {
+  _makeProgram(fragmentSrc, vertexSrc = VERT) {
     const gl = this.gl;
     const program = gl.createProgram();
-    const vs = this._compile(gl.VERTEX_SHADER, VERT);
+    const vs = this._compile(gl.VERTEX_SHADER, vertexSrc);
     const fs = this._compile(gl.FRAGMENT_SHADER, fragmentSrc);
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
@@ -333,6 +403,29 @@ export class LedScreen {
       isp: this._loc(camP, 'uIsp'), ripple: this._loc(camP, 'uRipple'),
       ae: this._loc(camP, 'uAE'), awb: this._loc(camP, 'uAWB'),
     };
+    const { glass3d: g3P, panel3d: p3P, blit: blitP } = this.programs;
+    this.UG3 = {
+      panel: this._loc(g3P, 'uPanel'), b3: this._loc(g3P, 'uB3'), b4: this._loc(g3P, 'uB4'),
+      envMap: this._loc(g3P, 'uEnvMap'), envEnabled: this._loc(g3P, 'uEnvEnabled'),
+      envRot: this._loc(g3P, 'uEnvRot'), envGain: this._loc(g3P, 'uEnvGain'),
+      envMaxLod: this._loc(g3P, 'uEnvMaxLod'),
+      boardToWorld: this._loc(g3P, 'uBoardToWorld'), camLocal: this._loc(g3P, 'uCamLocal'),
+      panelSize: this._loc(g3P, 'uPanelSize'), outerHalf: this._loc(g3P, 'uOuterHalf'),
+      cornerR: this._loc(g3P, 'uCornerR'), phys: this._loc(g3P, 'uPhys'), grid: this._loc(g3P, 'uGrid'),
+      hdr: this._loc(g3P, 'uHdrScale'), exp: this._loc(g3P, 'uExposure'),
+      glass: this._loc(g3P, 'uGlass'), thickness: this._loc(g3P, 'uGlassThickness'),
+      rough: this._loc(g3P, 'uGlassRough'), reflect: this._loc(g3P, 'uGlassReflect'),
+      dirt: this._loc(g3P, 'uGlassDirt'), daylight: this._loc(g3P, 'uDaylight'),
+      daylightTemp: this._loc(g3P, 'uDaylightTemp'), daylightAngle: this._loc(g3P, 'uDaylightAngle'),
+      quality: this._loc(g3P, 'uQuality'), backZ: this._loc(g3P, 'uBackZ'),
+      baseThickness: this._loc(g3P, 'uBaseThickness'), bevelW: this._loc(g3P, 'uBevelW'),
+      model: this._loc(g3P, 'uModel'), viewProj: this._loc(g3P, 'uViewProj'),
+    };
+    this.UP3 = {
+      model: this._loc(p3P, 'uModel'), viewProj: this._loc(p3P, 'uViewProj'),
+      panel: this._loc(p3P, 'uPanel'), hdr: this._loc(p3P, 'uHdrScale'), exp: this._loc(p3P, 'uExposure'),
+    };
+    this.UBLIT = { tex: this._loc(blitP, 'uTex'), phys: this._loc(blitP, 'uPhys') };
   }
 
   _makeTex(w, h, internal, type, filter) {
@@ -466,6 +559,60 @@ export class LedScreen {
 
   getQuality() {
     return QUALITY_LEVELS[this._qualityIndex ?? 2];
+  }
+
+  /* ================= 3D PBR cover-glass mode / orbit ================= */
+  _renderAfterCoverChange() {
+    if (this.canvas.width && this.canvas.height) this.renderPipeline();
+  }
+
+  /** Select cover-glass renderer: '2d' (default) or 'pbr3d' (aliases: 'pbr', '3d'). */
+  setCoverMode(mode) {
+    const normalized = normalizeCoverMode(mode);
+    if (!normalized) return this._coverMode;
+    if (normalized !== this._coverMode) {
+      this._coverMode = normalized;
+      this._renderAfterCoverChange();
+    }
+    return this._coverMode;
+  }
+
+  getCoverMode() {
+    return this._coverMode;
+  }
+
+  /** Set 3D board orbit angles in degrees (clamped to yaw ±58°, pitch ±36°). */
+  setViewOrbit(yawDeg = 0, pitchDeg = 0) {
+    const orbit = clampOrbit(yawDeg, pitchDeg);
+    if (orbit.yaw !== this._coverYaw || orbit.pitch !== this._coverPitch) {
+      this._coverYaw = orbit.yaw;
+      this._coverPitch = orbit.pitch;
+      this._renderAfterCoverChange();
+    }
+    return this.getViewOrbit();
+  }
+
+  getViewOrbit() {
+    return { yaw: this._coverYaw, pitch: this._coverPitch };
+  }
+
+  resetView() {
+    return this.setViewOrbit(0, 0);
+  }
+
+  _orbitPxScale() {
+    const canvas = this.canvas;
+    const cssW = Number(canvas && canvas.clientWidth) || Number(canvas && canvas.width) || 336;
+    return Math.max(0.5, Math.min(2.5, cssW / 336));
+  }
+
+  /** Drag-to-orbit: dx/dy in CSS pixels (mouse or touch), only active in pbr3d mode. */
+  orbitDrag(dx = 0, dy = 0) {
+    if (this._coverMode !== 'pbr3d') return this.getViewOrbit();
+    const x = Number.isFinite(Number(dx)) ? Number(dx) : 0;
+    const y = Number.isFinite(Number(dy)) ? Number(dy) : 0;
+    const scale = this._orbitPxScale();
+    return this.setViewOrbit(this._coverYaw + x * 0.22 * scale, this._coverPitch + y * 0.18 * scale);
   }
 
   /* ================= cover-glass environment map (equirectangular) ================= */
@@ -626,6 +773,152 @@ export class LedScreen {
     return Math.pow(d, 0.65);
   }
 
+  /* ================= 3D cover-glass render helpers ================= */
+  _ensureCover3dT(w, h) {
+    if (this._cover3dT && this._cover3dT.w === w && this._cover3dT.h === h) return this._cover3dT;
+    const gl = this.gl;
+    if (this._cover3dT) {
+      gl.deleteFramebuffer(this._cover3dT.fbo);
+      gl.deleteTexture(this._cover3dT.tex);
+      if (this._cover3dT.depth) gl.deleteRenderbuffer(this._cover3dT.depth);
+    }
+    const tex = this._makeTex(w, h, gl.RGBA8, gl.UNSIGNED_BYTE, gl.LINEAR);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const depth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    this._cover3dT = { tex, fbo, depth, w, h };
+    return this._cover3dT;
+  }
+
+  _ensureCover3DGeometry(aspect) {
+    const w = PANEL_H * aspect;
+    const h = PANEL_H;
+    const thick = Math.max(0, Math.min(3, Number(this.HW.glassThickness) || 0));
+    const key = w.toFixed(5) + '|' + thick.toFixed(4);
+    if (this._coverBuiltKey === key && this._coverGeom) return this._coverGeom;
+    const geom = buildCoverGlass3D(w, h, thick);
+    const gl = this.gl;
+    gl.bindVertexArray(this._coverGlassVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._coverGlassVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, geom.vertexData, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._coverGlassIbo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geom.indices, gl.STATIC_DRAW);
+    gl.bindVertexArray(this._coverPanelVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._coverPanelVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, geom.panelVertices, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this._coverPanelIbo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geom.panelIndices, gl.STATIC_DRAW);
+    gl.bindVertexArray(this.vao);
+    this._coverGeom = geom;
+    this._coverBuiltKey = key;
+    return geom;
+  }
+
+  _renderCover3D(panelT, levels, tw, th) {
+    const gl = this.gl;
+    const HW = this.HW;
+    const geom = this._ensureCover3DGeometry(this.width / this.height);
+    const target = this._ensureCover3dT(tw, th);
+    const matrices = coverCameraMatrices(geom, this._coverYaw, this._coverPitch, tw, th);
+    const { glass3d: g3P, panel3d: p3P } = this.programs;
+    const { UG3, UP3 } = this;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.viewport(0, 0, tw, th);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
+    gl.frontFace(gl.CW);
+    gl.disable(gl.CULL_FACE);
+    gl.clearColor(7 / 255, 11 / 255, 22 / 255, 1.0);
+    gl.clearDepth(1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    /* Panel backdrop plane at z = 0. */
+    gl.useProgram(p3P);
+    this.bindTex(0, panelT.tex);
+    gl.uniform1i(UP3.panel, 0);
+    gl.uniform1f(UP3.hdr, this.HDR_SCALE);
+    gl.uniform1f(UP3.exp, this.exposure);
+    gl.uniformMatrix4fv(UP3.model, false, matrices.model);
+    gl.uniformMatrix4fv(UP3.viewProj, false, matrices.viewProj);
+    gl.bindVertexArray(this._coverPanelVao);
+    gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+
+    /* Glass shell (hidden when glass <= 0.0005, matching Godot visibility rule). */
+    const glassK = Math.max(0, Math.min(2, HW.glass));
+    if (glassK > 0.0005) {
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+      gl.useProgram(g3P);
+      this.bindTex(0, panelT.tex);
+      this.bindTex(1, levels[2].a.tex);
+      this.bindTex(2, levels[3].a.tex);
+      this.bindTex(3, this._envTex || this._envPlaceholder);
+      gl.uniform1i(UG3.panel, 0);
+      gl.uniform1i(UG3.b3, 1);
+      gl.uniform1i(UG3.b4, 2);
+      gl.uniform1i(UG3.envMap, 3);
+      gl.uniform1f(UG3.envEnabled, this._envEnabled ? 1.0 : 0.0);
+      gl.uniform1f(UG3.envRot, this._envRot);
+      gl.uniform1f(UG3.envGain, this._envGain);
+      gl.uniform1f(UG3.envMaxLod, this._envMaxLod);
+      gl.uniformMatrix4fv(UG3.model, false, matrices.model);
+      gl.uniformMatrix4fv(UG3.viewProj, false, matrices.viewProj);
+      gl.uniformMatrix3fv(UG3.boardToWorld, false, matrices.boardToWorld);
+      gl.uniform3f(UG3.camLocal, matrices.camLocal[0], matrices.camLocal[1], matrices.camLocal[2]);
+      gl.uniform2f(UG3.panelSize, geom.w, geom.h);
+      gl.uniform2f(UG3.outerHalf, geom.outerHx, geom.outerHy);
+      gl.uniform1f(UG3.cornerR, geom.outerR);
+      gl.uniform2f(UG3.phys, tw, th);
+      gl.uniform2f(UG3.grid, this.width, this.height);
+      gl.uniform1f(UG3.hdr, this.HDR_SCALE);
+      gl.uniform1f(UG3.exp, this.exposure);
+      gl.uniform1f(UG3.glass, HW.glass);
+      gl.uniform1f(UG3.thickness, HW.glassThickness);
+      gl.uniform1f(UG3.rough, HW.glassRough);
+      gl.uniform1f(UG3.reflect, HW.glassReflect);
+      gl.uniform1f(UG3.dirt, HW.glassDirt);
+      gl.uniform1f(UG3.daylight, HW.daylight);
+      gl.uniform1f(UG3.daylightTemp, HW.daylightTemp);
+      gl.uniform1f(UG3.daylightAngle, HW.daylightAngle);
+      gl.uniform1f(UG3.quality, this._qualityIndex ?? 2);
+      gl.uniform1f(UG3.backZ, BACK_Z);
+      gl.uniform1f(UG3.baseThickness, BASE_THICKNESS);
+      gl.uniform1f(UG3.bevelW, geom.bevelW);
+      gl.depthMask(false);
+      gl.bindVertexArray(this._coverGlassVao);
+      gl.drawElements(gl.TRIANGLES, geom.indices.length, gl.UNSIGNED_SHORT, 0);
+      gl.depthMask(true);
+    }
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.frontFace(gl.CCW);
+    gl.bindVertexArray(this.vao);
+  }
+
+  _blitCover3D(dstFbo) {
+    const gl = this.gl;
+    const canvas = this.canvas;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(this.programs.blit);
+    gl.bindVertexArray(this.vao);
+    this.bindTex(0, this._cover3dT.tex);
+    gl.uniform1i(this.UBLIT.tex, 0);
+    gl.uniform2f(this.UBLIT.phys, canvas.width, canvas.height);
+    this.drawFS();
+  }
+
   /* ================= render pipeline ================= */
   renderPipeline() {
     const gl = this.gl;
@@ -766,39 +1059,47 @@ export class LedScreen {
     gl.uniform1f(UPR.parallax, 0.45 * glassK * glassThick);
     this.drawFS();
 
-    /* Pass 5: 独立盖板玻璃层（透射/折射/反射/重影/AG 雾度/表面瑕疵 → 曝光/色调映射） */
+    /* Pass 5: 独立盖板玻璃层（2D 解析玻璃 或 3D PBR 盖板 → 曝光/色调映射） */
     const useCam = HW.camera > 0.5 && HW.cameraStrength > 0.01;
     let dstFbo = null;
     if (useCam) dstFbo = this._ensureViewT(canvas.width, canvas.height).fbo;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo);
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.useProgram(glassP);
-    this.bindTex(0, panelT.tex);
-    this.bindTex(1, levels[2].a.tex);
-    this.bindTex(2, levels[3].a.tex);
-    this.bindTex(3, this._envTex || this._envPlaceholder);
-    gl.uniform1i(UG.panel, 0);
-    gl.uniform1i(UG.b3, 1);
-    gl.uniform1i(UG.b4, 2);
-    gl.uniform1i(UG.envMap, 3);
-    gl.uniform1f(UG.envEnabled, this._envEnabled ? 1.0 : 0.0);
-    gl.uniform1f(UG.envRot, this._envRot);
-    gl.uniform1f(UG.envGain, this._envGain);
-    gl.uniform1f(UG.envMaxLod, this._envMaxLod);
-    gl.uniform2f(UG.phys, canvas.width, canvas.height);
-    gl.uniform2f(UG.grid, this.width, this.height);
-    gl.uniform1f(UG.hdr, this.HDR_SCALE);
-    gl.uniform1f(UG.exp, this.exposure);
-    gl.uniform1f(UG.glass, HW.glass);
-    gl.uniform1f(UG.thickness, HW.glassThickness);
-    gl.uniform1f(UG.rough, HW.glassRough);
-    gl.uniform1f(UG.reflect, HW.glassReflect);
-    gl.uniform1f(UG.dirt, HW.glassDirt);
-    gl.uniform1f(UG.daylight, HW.daylight);
-    gl.uniform1f(UG.daylightTemp, HW.daylightTemp);
-    gl.uniform1f(UG.daylightAngle, HW.daylightAngle);
-    gl.uniform1f(UG.cam, useCam ? HW.cameraStrength : 0.0);
-    this.drawFS();
+    if (this._coverMode === 'pbr3d') {
+      const scale = COVER3D_RENDER_SCALE[this._qualityIndex ?? 2];
+      const tw = Math.max(1, Math.round(canvas.width * scale));
+      const th = Math.max(1, Math.round(canvas.height * scale));
+      this._renderCover3D(panelT, levels, tw, th);
+      this._blitCover3D(dstFbo);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.useProgram(glassP);
+      this.bindTex(0, panelT.tex);
+      this.bindTex(1, levels[2].a.tex);
+      this.bindTex(2, levels[3].a.tex);
+      this.bindTex(3, this._envTex || this._envPlaceholder);
+      gl.uniform1i(UG.panel, 0);
+      gl.uniform1i(UG.b3, 1);
+      gl.uniform1i(UG.b4, 2);
+      gl.uniform1i(UG.envMap, 3);
+      gl.uniform1f(UG.envEnabled, this._envEnabled ? 1.0 : 0.0);
+      gl.uniform1f(UG.envRot, this._envRot);
+      gl.uniform1f(UG.envGain, this._envGain);
+      gl.uniform1f(UG.envMaxLod, this._envMaxLod);
+      gl.uniform2f(UG.phys, canvas.width, canvas.height);
+      gl.uniform2f(UG.grid, this.width, this.height);
+      gl.uniform1f(UG.hdr, this.HDR_SCALE);
+      gl.uniform1f(UG.exp, this.exposure);
+      gl.uniform1f(UG.glass, HW.glass);
+      gl.uniform1f(UG.thickness, HW.glassThickness);
+      gl.uniform1f(UG.rough, HW.glassRough);
+      gl.uniform1f(UG.reflect, HW.glassReflect);
+      gl.uniform1f(UG.dirt, HW.glassDirt);
+      gl.uniform1f(UG.daylight, HW.daylight);
+      gl.uniform1f(UG.daylightTemp, HW.daylightTemp);
+      gl.uniform1f(UG.daylightAngle, HW.daylightAngle);
+      gl.uniform1f(UG.cam, useCam ? HW.cameraStrength : 0.0);
+      this.drawFS();
+    }
 
     /* Pass 6（可选）: 拍屏模式 + 相机 ISP */
     if (useCam) {
@@ -1278,6 +1579,8 @@ export class LedScreen {
       camAWB: this.camIsp.awb.map((v) => +v.toFixed(3)),
       emitFrames: this.emitFrames,
       trailUntil: +this.trailUntil.toFixed(0),
+      coverMode: this._coverMode,
+      viewOrbit: this.getViewOrbit(),
       hardware: this.getHardware(),
     };
   }
