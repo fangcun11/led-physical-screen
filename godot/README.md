@@ -56,6 +56,8 @@ Demo 场景（`demo/main.tscn`）右侧是中文控制面板，左侧是 `LedVir
 
 分支 `feat/glass-pbr3d-godot` 新增真实的 3D 盖板渲染管线，用来替换原先只作用于 2D 画面的盖板着色器；WebGL 端暂未同步，待视觉验收后再决定是否移植或回退。
 
+![2D 着色 vs 3D PBR 盖板对比](../docs/glass-pbr3d-comparison.png)
+
 - **几何**：`led_glass_pbr3d.gd` 自持独立 3D `SubViewport`（含 `Camera3D`，视场 24°），`Board` 枢轴可绕 Y/X 旋转；按面板尺寸程序化生成圆角矩形挤出玻璃网格 —— 中间平面 + 四周均匀宽度的 2.5D 弧边前表面（边缘法线外倾约 25°）+ 8 段四分之一圆倒角 + 三段侧壁 + 背面闭合；背面与面板之间留有间隙，面板本身是 `z=0` 的独立纹理平面（`led_glass_pbr3d_panel.gdshader`）。
 - **着色**：`shaders/led_glass_pbr3d.gdshader`（`spatial, unshaded, depth_draw_never`, 透明队列优先级 1）完成：
   - GGX 微表面高光 + Schlick Fresnel（F0=0.04，顶点几何法线 + 轻微 AG 法线扰动）；
