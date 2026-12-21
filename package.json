@@ -1,7 +1,7 @@
 {
   "name": "led-physical-screen",
   "version": "1.0.0",
-  "description": "WebGL2 physically-motivated simulation of a 128×256 RGB LED dot-matrix panel.",
+  "description": "Physically-motivated LED matrix screen simulation for WebGL2: multi-pass LED pipeline, 2D glass and 3D PBR slim cover glass.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://github.com/fangcun11/led-physical-screen#readme",
@@ -12,17 +12,20 @@
   "bugs": {
     "url": "https://github.com/fangcun11/led-physical-screen/issues"
   },
-  "main": "./src/index.js",
-  "module": "./src/index.js",
-  "types": "./src/index.d.ts",
+  "main": "./lib/led-physical-screen.umd.cjs",
+  "module": "./lib/led-physical-screen.js",
+  "types": "./lib/index.d.ts",
   "exports": {
     ".": {
-      "types": "./src/index.d.ts",
-      "import": "./src/index.js"
-    }
+      "types": "./lib/index.d.ts",
+      "import": "./lib/led-physical-screen.js",
+      "require": "./lib/led-physical-screen.umd.cjs",
+      "default": "./lib/led-physical-screen.js"
+    },
+    "./package.json": "./package.json"
   },
   "files": [
-    "src",
+    "lib",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "licenses",
@@ -31,10 +34,16 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:lib": "node scripts/build-lib.mjs",
+    "build:all": "npm run build && npm run build:lib",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "check": "npm run test && npm run build"
+    "check": "npm run test && npm run build && npm run build:lib",
+    "pack:js": "node scripts/pack-js.mjs",
+    "pack:godot": "node scripts/pack-godot.mjs",
+    "pack:all": "npm run pack:js && npm run pack:godot",
+    "prepack": "npm run build:lib"
   },
   "engines": {
     "node": ">=22.12"
@@ -48,7 +57,14 @@
     "dot-matrix"
   ],
   "devDependencies": {
+    "fflate": "^0.8.4",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
+  },
+  "unpkg": "./lib/led-physical-screen.umd.cjs",
+  "jsdelivr": "./lib/led-physical-screen.umd.cjs",
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
   }
 }

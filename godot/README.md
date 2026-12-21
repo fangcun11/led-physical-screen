@@ -4,6 +4,7 @@
 
 - `LedVirtualCanvas`：逻辑分辨率虚拟画布（`SubViewport`）+ 内嵌 `LedScreen`，调用方只负责 2D 绘制，画面自动经过扫描、EMIT、4 级 Bloom、PRESENT、GLASS（或 3D PBR 盖板）、可选 CAM 后显示到控件。
 - `LedScreen`：独立物理屏渲染节点，可接收任意 `Texture2D`（`ViewportTexture`、`ImageTexture`、视频帧等）。
+- `LedGlassPBR3D`：3D PBR 收边盖板渲染器（独立 `SubViewport` 3D 场景 + GGX/Fresnel/IBL/折射色散），由 `LedScreen` 内部使用。
 - `LedHardware`：43 个硬件参数的默认值、钳制范围、分辨率校验与预设（与 `src/hardware.js` / `src/constants.js` 对齐）。
 
 ![Godot demo preview](../docs/godot-preview.png)
@@ -90,9 +91,16 @@ Web 导出使用自定义 HTML 壳 `web/shell.html`（已写入预设的 `html/c
 
 导出目录是一组静态文件，需要整目录部署（不能只传 `index.html`）。已在 Chromium 下验证两条路径：WebGL2 可用时正常启动并交互（中文三个页签、拍屏开关、自然光、滚动与重置）；WebGL2 被禁用时展示中文降级页且无控制台报错。注意：豆包内置浏览器当前未启用 WebGL2，Godot Web 导出必须用 Chrome / Edge / 系统浏览器打开。
 
-## 接入你自己的 Godot 项目
+## 作为 Godot 插件接入
 
-把 `godot/addons/led_physical_screen/` 整个目录复制到目标项目的 `addons/` 下（或在项目设置中启用 `res://addons/led_physical_screen/plugin.cfg`）。三个全局类可直接使用：
+插件版本 **1.0.0**，要求 Godot 4.8+，目录结构为标准 Godot 插件 `addons/led_physical_screen/`（`plugin.cfg` + `plugin.gd` + 四个全局类脚本 + 全部 shader 与 `.uid`）。
+
+**安装方式（任选其一）：**
+
+1. 在仓库根目录执行 `npm run pack:godot`（或 `npm run pack:all`），得到 `release/led-physical-screen-godot-1.0.0.zip`；解压到你的 Godot 项目根目录（得到 `addons/led_physical_screen/`）。
+2. 直接把本仓库 `godot/addons/led_physical_screen/` 整个目录复制到目标项目的 `addons/` 下。
+
+然后在 Godot 编辑器打开 **项目 → 项目设置 → 插件**，启用 **LED Physical Screen**（对应 `res://addons/led_physical_screen/plugin.cfg`；也可手动写入 `project.godot` 的 `[editor_plugins] enabled`）。首次打开编辑器会自动扫描并注册 `LedVirtualCanvas` / `LedScreen` / `LedGlassPBR3D` / `LedHardware` 四个全局类。
 
 ```gdscript
 extends Control

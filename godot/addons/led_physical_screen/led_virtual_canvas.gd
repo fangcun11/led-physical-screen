@@ -214,67 +214,67 @@ func set_exposure(value: float) -> void:
 
 
 func set_quality(level: String) -> void:
-	if _screen is LedScreen:
-		(_screen as LedScreen).set_quality(level)
+	if _screen is ScreenScript:
+		(_screen as ScreenScript).set_quality(level)
 
 
 func get_quality() -> String:
-	if _screen is LedScreen:
-		return (_screen as LedScreen).get_quality()
+	if _screen is ScreenScript:
+		return (_screen as ScreenScript).get_quality()
 	return "high"
 
 
 func set_environment_map(texture: Texture2D, rotation_deg: float = 0.0, gain: float = 1.0) -> void:
-	if _screen is LedScreen:
-		(_screen as LedScreen).set_environment_map(texture, rotation_deg, gain)
+	if _screen is ScreenScript:
+		(_screen as ScreenScript).set_environment_map(texture, rotation_deg, gain)
 
 
 func set_environment_map_transform(rotation_deg: float = 0.0, gain: float = 1.0) -> void:
-	if _screen is LedScreen:
-		(_screen as LedScreen).set_environment_map_transform(rotation_deg, gain)
+	if _screen is ScreenScript:
+		(_screen as ScreenScript).set_environment_map_transform(rotation_deg, gain)
 
 
 func clear_environment_map() -> void:
-	if _screen is LedScreen:
-		(_screen as LedScreen).clear_environment_map()
+	if _screen is ScreenScript:
+		(_screen as ScreenScript).clear_environment_map()
 
 
 func get_environment_map() -> Dictionary:
-	if _screen is LedScreen:
-		return (_screen as LedScreen).get_environment_map()
+	if _screen is ScreenScript:
+		return (_screen as ScreenScript).get_environment_map()
 	return {}
 
 
 func set_cover_mode(mode: String) -> void:
-	if _screen is LedScreen:
-		(_screen as LedScreen).set_cover_mode(mode)
+	if _screen is ScreenScript:
+		(_screen as ScreenScript).set_cover_mode(mode)
 
 
 func get_cover_mode() -> String:
-	if _screen is LedScreen:
-		return (_screen as LedScreen).get_cover_mode()
+	if _screen is ScreenScript:
+		return (_screen as ScreenScript).get_cover_mode()
 	return "2d"
 
 
 func set_view_orbit(yaw_deg: float, pitch_deg: float) -> void:
-	if _screen is LedScreen:
-		(_screen as LedScreen).set_view_orbit(yaw_deg, pitch_deg)
+	if _screen is ScreenScript:
+		(_screen as ScreenScript).set_view_orbit(yaw_deg, pitch_deg)
 
 
 func get_view_orbit() -> Dictionary:
-	if _screen is LedScreen:
-		return (_screen as LedScreen).get_view_orbit()
+	if _screen is ScreenScript:
+		return (_screen as ScreenScript).get_view_orbit()
 	return {"yaw": 0.0, "pitch": 0.0}
 
 
 func reset_view() -> void:
-	if _screen is LedScreen:
-		(_screen as LedScreen).reset_view()
+	if _screen is ScreenScript:
+		(_screen as ScreenScript).reset_view()
 
 
 func orbit_drag(delta: Vector2) -> void:
-	if _screen is LedScreen:
-		(_screen as LedScreen).orbit_drag(delta)
+	if _screen is ScreenScript:
+		(_screen as ScreenScript).orbit_drag(delta)
 
 
 func get_exposure() -> float:

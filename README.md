@@ -74,6 +74,16 @@ npm run build    # 构建演示页到 dist/
 npm run preview  # 预览 dist/
 ```
 
+### 打包发布（NPM 包 / Godot 插件）
+
+```bash
+npm run build:lib   # 构建 NPM 库产物到 lib/：ESM + UMD + index.d.ts
+npm run pack:all    # 生成 release/led-physical-screen-1.0.0.tgz 与 release/led-physical-screen-godot-1.0.0.zip
+```
+
+- **NPM 包**：`release/led-physical-screen-1.0.0.tgz` 可直接本地安装（`npm install ./release/led-physical-screen-1.0.0.tgz`），登录 npm 后可执行 `npm publish` 发布；包内包含 `lib/led-physical-screen.js`（ESM）、`lib/led-physical-screen.umd.cjs`（UMD / CommonJS，浏览器 `<script>` 挂载全局 `LedPhysicalScreen`）与 `lib/index.d.ts`。`prepack` 会自动重新构建 `lib/`，发布内容只包含构建产物、许可证与 README，不含演示页源码
+- **Godot 插件**：`release/led-physical-screen-godot-1.0.0.zip` 是标准 Godot 插件包（`addons/led_physical_screen/`，含 `plugin.cfg`、脚本、shader、`.uid`、插件 README 与许可证）；解压到任意 Godot 4.8+ 项目根目录，然后在 **项目 → 项目设置 → 插件** 中启用 **LED Physical Screen** 即可，详见 [`godot/README.md`](./godot/README.md)
+
 ## 目录结构
 
 ```text
@@ -123,7 +133,30 @@ npm run preview  # 预览 dist/
 
 ## 作为库使用
 
-`src/index.js` 不依赖演示页 DOM，可以直接被其他 Vite/ESM 项目引用。
+### NPM 包
+
+```bash
+npm install led-physical-screen
+# 或安装本地打包产物
+npm install ./release/led-physical-screen-1.0.0.tgz
+```
+
+```js
+/* ESM / Vite / Webpack */
+import { LedScreen, VirtualCanvas, TouchPanel } from 'led-physical-screen';
+/* CommonJS / `require` 走 lib/led-physical-screen.umd.cjs */
+const { LedScreen } = require('led-physical-screen');
+```
+
+```html
+<!-- 浏览器直接引入 UMD：全局变量 LedPhysicalScreen -->
+<script src="https://cdn.jsdelivr.net/npm/led-physical-screen@1.0.0/lib/led-physical-screen.umd.cjs"></script>
+<script>
+  const { VirtualCanvas } = LedPhysicalScreen;
+</script>
+```
+
+包入口：`main` / `require` → `lib/led-physical-screen.umd.cjs`，`module` / `import` → `lib/led-physical-screen.js`，`types` → `lib/index.d.ts`；无运行时依赖。仓库开发时也可直接引用源码 `src/index.js`：
 
 ```js
 import { LedScreen, SceneBuffer, TouchPanel, DotFont } from './src/index.js';
@@ -521,6 +554,7 @@ await vc.clearEnvironmentMap();                             // 回退解析式�
 
 - `LedVirtualCanvas`：逻辑分辨率 `SubViewport` 虚拟画布 + 内嵌 `LedScreen`；只需写 `draw_callback` 做 2D 绘制，或向 `get_canvas_root()` 挂载节点。
 - `LedScreen`：接收任意 `Texture2D`（`ViewportTexture` / `ImageTexture` / 视频帧等），提供多分辨率 LED + 玻璃 + 拍屏物理渲染；`set_environment_map(texture, rotation_deg, gain)` / `set_environment_map_transform(...)` / `clear_environment_map()` / `get_environment_map()` 与 `set_quality("low"|"medium"|"high")` 与 Web 端同语义。
+- **发布形态**：JS 版为 NPM 包（`led-physical-screen`，ESM + UMD + 类型声明），Godot 版为标准插件包 `addons/led_physical_screen/`（`plugin.cfg` + 全局类 + shader），由 `npm run pack:all` 统一生成到 `release/`。
 - **3D PBR 盖板（Godot 先行、WebGL2 已同步）**：`LedGlassPBR3D`（Godot）/ `src/cover3d.js` + `src/shaders/glassPbr3d.js` + `LedScreen` 3D Pass（WebGL2）共用同一套收边几何与 PBR 着色：约 1.8% 小圆角、1.2% 窄圆角倒角、2.6% 玻璃厚度、深色哑光侧边框与 1.6% 黑色丝印/遮光边，正面/弧边/倒角/侧壁统一连续法线，斜视时不再出现厚玻璃侧壁的多道亮棱。库默认仍为 `2d`，双端 Demo 默认开启 3D；Godot 用 `set_cover_mode("pbr3d" | "2d")` / `set_view_orbit(yaw, pitch)` / `reset_view()`，Web 用 `setCoverMode('pbr3d' | '2d')` / `setViewOrbit(yaw, pitch)` / `resetView()`。Demo 中按住画面拖动（鼠标/触摸均可）或使用面板「3D 视角」滑杆旋转查看薄边与倒角高光，面板「复位」回正；Godot Demo 还支持双击回正（Web 播放页保留原有双击切换测试画面的玩法，复位通过面板按钮/API 完成）。详见 [`godot/README.md`](./godot/README.md)。
 - 完整管线：行扫描揭露（`driverDelay` 斜切）→ 烧屏累积 → EMIT（PWM/BCM/打散、缺陷、公差、二维热场 RC+扩散、IR 压降/纹波、热点老化、响应拖尾）→ 4 级 HDR Bloom → PRESENT（三芯片灯珠、装配、Mura、视角、邻格串扰、4 级 Bloom）→ GLASS（盖板/自然光/AG 雾度）→ 可选 CAM 拍屏 ISP。
 - 运行 Demo：用 Godot 4.8 打开 `godot/project.godot`，或执行 `godot --path godot`；逻辑测试 `godot --headless --path godot --script res://tests/smoke_test.gd`，OpenGL 渲染测试 `godot --path godot --rendering-driver opengl3 --script res://tests/render_test.gd`。
