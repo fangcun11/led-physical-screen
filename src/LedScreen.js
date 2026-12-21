@@ -755,6 +755,19 @@ export class LedScreen {
     return this.scheduleScan(typeof now === 'number' ? now : performance.now());
   }
 
+  /**
+   * External frame input: copy a 128×256 RGBA buffer into the driver buffer and
+   * present it through the normal row-scan / upload path.
+   */
+  submitFrame(rgba, now = performance.now()) {
+    const expected = GW * GH * 4;
+    if (!rgba || typeof rgba.length !== 'number' || rgba.length !== expected) {
+      throw new RangeError(`submitFrame expects ${expected} RGBA bytes (${GW}×${GH}×4)`);
+    }
+    if (rgba !== this.sceneBuf) this.sceneBuf.set(rgba);
+    return this.presentScene(now);
+  }
+
   /** Advance the continuous physical simulation by `dt` seconds. */
   advance(dt) {
     if (!(dt > 0)) return;

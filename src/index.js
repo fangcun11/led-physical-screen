@@ -3,6 +3,7 @@
  */
 export { LedScreen } from './LedScreen.js';
 export { SceneBuffer } from './driver/SceneBuffer.js';
+export { TouchPanel, TOUCH_EVENTS } from './input/TouchPanel.js';
 export {
   DotFont,
   FONT_SPECS,

@@ -114,6 +114,7 @@ export class LedScreen {
   computePowerSag(): void;
   resetEmitHistory(): void;
   presentScene(now?: number): boolean;
+  submitFrame(rgba: Uint8Array | Uint8ClampedArray, now?: number): boolean;
   advance(dt: number): void;
   maxThermalDiff(): number;
   renderNow(now: number): void;
@@ -172,6 +173,63 @@ export class SceneBuffer {
     fk?: '12' | '10',
     align?: 'left' | 'center' | 'right',
   ): number;
+}
+
+export type RawTouchType = 'down' | 'move' | 'up' | 'cancel';
+export type GestureType = 'tap' | 'doubleTap' | 'longPress';
+export type TouchEventName = 'touch' | GestureType;
+
+export interface TouchPoint {
+  x: number;
+  y: number;
+  nx: number;
+  ny: number;
+}
+
+export interface TouchEventPayload extends TouchPoint {
+  type: RawTouchType;
+  id: number;
+  pointerType: string;
+  time: number;
+}
+
+export interface GestureEventPayload extends TouchPoint {
+  type: GestureType;
+  id: number;
+  pointerType: string;
+  time: number;
+}
+
+export interface TouchPanelOptions {
+  width?: number;
+  height?: number;
+  longPressMs?: number;
+  doubleTapMs?: number;
+  moveTolerance?: number;
+  preventDefault?: boolean;
+  capturePointer?: boolean;
+  now?: () => number;
+}
+
+export interface InjectTouchOptions {
+  id?: number;
+  pointerType?: string;
+  time?: number;
+}
+
+export const TOUCH_EVENTS: readonly TouchEventName[];
+
+export class TouchPanel {
+  constructor(target: HTMLElement | HTMLCanvasElement, options?: TouchPanelOptions);
+  readonly target: HTMLElement | HTMLCanvasElement;
+  readonly width: number;
+  readonly height: number;
+  on(type: 'touch', handler: (event: TouchEventPayload) => void): () => void;
+  on(type: GestureType, handler: (event: GestureEventPayload) => void): () => void;
+  off(type: 'touch', handler: (event: TouchEventPayload) => void): void;
+  off(type: GestureType, handler: (event: GestureEventPayload) => void): void;
+  inject(type: RawTouchType, x: number, y: number, options?: InjectTouchOptions): TouchEventPayload | null;
+  dispose(): void;
 }
 
 export const GW: number;

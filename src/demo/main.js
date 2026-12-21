@@ -1,9 +1,9 @@
 import './styles/fonts.css';
 import './styles/app.css';
-import { GW } from '../constants.js';
 import { LedScreen } from '../LedScreen.js';
 import { DotFont } from '../driver/dotFont.js';
 import { SceneBuffer } from '../driver/SceneBuffer.js';
+import { TouchPanel } from '../input/TouchPanel.js';
 import { parseHardwareQuery } from '../hardware.js';
 import { initHardwarePanel } from './panel.js';
 import {
@@ -68,35 +68,17 @@ function cycleView() {
   redraw();
 }
 
-let lastTap = 0;
-let pressTimer = 0;
-let downX = 0;
-let downY = 0;
-
-canvas.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  downX = e.clientX;
-  downY = e.clientY;
-  clearTimeout(pressTimer);
-  pressTimer = setTimeout(() => {
-    lastTap = 0;
-    panel.setOpen(!panel.isOpen());
-  }, 520);
-  const now = performance.now();
-  if (!panel.isOpen() && now - lastTap < 340) {
-    clearTimeout(pressTimer);
-    cycleView();
-    lastTap = 0;
-  } else {
-    lastTap = now;
-  }
+const touch = new TouchPanel(canvas, {
+  longPressMs: 520,
+  doubleTapMs: 340,
+  moveTolerance: 14,
 });
-canvas.addEventListener('pointerup', () => clearTimeout(pressTimer));
-canvas.addEventListener('pointercancel', () => clearTimeout(pressTimer));
-canvas.addEventListener('pointermove', (e) => {
-  if (Math.hypot(e.clientX - downX, e.clientY - downY) > 14) clearTimeout(pressTimer);
+touch.on('doubleTap', () => {
+  if (!panel.isOpen()) cycleView();
 });
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+touch.on('longPress', () => {
+  panel.setOpen(!panel.isOpen());
+});
 
 window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyH') {
