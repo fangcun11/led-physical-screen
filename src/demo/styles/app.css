@@ -1,0 +1,24 @@
+html,body{margin:0;height:100%;background:#000;overflow:hidden;-webkit-user-select:none;user-select:none}
+canvas{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:block;touch-action:none;cursor:pointer}
+#hwPanel{position:fixed;left:50%;bottom:max(12px,env(safe-area-inset-bottom));width:min(364px,calc(100vw - 24px));box-sizing:border-box;padding:12px 14px 10px;color:#dbe6ff;background:rgba(7,10,18,.93);border:1px solid rgba(120,155,255,.24);border-radius:16px;box-shadow:0 12px 40px rgba(0,0,0,.45);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);font:12px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;z-index:10;opacity:0;visibility:hidden;pointer-events:none;transform:translate(-50%,14px);transition:opacity .16s ease,transform .16s ease,visibility .16s}
+#hwPanel.open{opacity:1;visibility:visible;pointer-events:auto;transform:translate(-50%,0)}
+.hw-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.hw-title{font-size:12px;font-weight:600;letter-spacing:.08em;color:#eef4ff}
+.hw-head button,.hw-foot button{appearance:none;border:1px solid rgba(120,155,255,.28);background:rgba(120,155,255,.08);color:#cfe0ff;border-radius:999px;padding:5px 12px;font:inherit;cursor:pointer;touch-action:manipulation}
+.hw-head button:active,.hw-foot button:active{background:rgba(120,155,255,.2)}
+.hw-body{max-height:min(50vh,390px);overflow-y:auto;overscroll-behavior:contain;padding-right:2px;margin-right:-2px}
+.hw-row{display:grid;grid-template-columns:104px 1fr 46px;align-items:center;gap:8px;padding:4px 0}
+.hw-label{font-size:11px;color:#c7d5f7;white-space:nowrap;letter-spacing:.01em}
+.hw-row input[type=range]{width:100%;height:22px;margin:0;accent-color:#63e7ff;background:transparent;cursor:pointer}
+.hw-val{font-size:11px;color:#7fe9ff;text-align:right;font-variant-numeric:tabular-nums}
+.hw-tabs{display:flex;gap:6px;margin:0 0 8px}
+.hw-tabs button{flex:1;appearance:none;border:1px solid rgba(120,155,255,.2);background:transparent;color:#93a6ce;border-radius:8px;padding:5px 0;font:inherit;font-size:11px;cursor:pointer;touch-action:manipulation}
+.hw-tabs button.on{background:rgba(99,231,255,.14);border-color:rgba(99,231,255,.45);color:#e8f8ff}
+.hw-row select{width:100%;background:rgba(18,25,44,.95);color:#cfe0ff;border:1px solid rgba(120,155,255,.28);border-radius:7px;padding:4px 6px;font:inherit;font-size:11px;outline:none}
+.hw-row input[type=checkbox]{appearance:none;-webkit-appearance:none;width:38px;height:22px;border-radius:999px;background:rgba(120,155,255,.2);position:relative;cursor:pointer;transition:background .15s;justify-self:start;margin:0}
+.hw-row input[type=checkbox]:checked{background:rgba(99,231,255,.6)}
+.hw-row input[type=checkbox]::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#e6f8ff;transition:transform .15s}
+.hw-row input[type=checkbox]:checked::after{transform:translateX(16px)}
+.hw-btns{display:flex;gap:6px}
+.hw-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(120,155,255,.14)}
+.hw-hint{font-size:10px;color:#7f90b5;letter-spacing:.02em}

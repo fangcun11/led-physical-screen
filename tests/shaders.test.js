@@ -1,0 +1,26 @@
+import { describe, it, expect } from 'vitest';
+import {
+  VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, CAM_FRAG,
+} from '../src/shaders/index.js';
+
+describe('shader sources', () => {
+  it('all fragment shaders are GLSL ES 3.00', () => {
+    for (const [name, src] of Object.entries({ VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, CAM_FRAG })) {
+      expect(src.startsWith('#version 300 es'), name).toBe(true);
+    }
+  });
+
+  it('does not wrap bcmGain in a ternary (Intel/ANGLE D3D11 link failure regression)', () => {
+    expect(EMIT_FRAG).toContain('bcmGain(gc.r, levels, tt)');
+    expect(EMIT_FRAG).toContain('bcmGain(gc.g, levels, tt)');
+    expect(EMIT_FRAG).toContain('bcmGain(gc.b, levels, tt)');
+    expect(EMIT_FRAG).not.toMatch(/\?\s*bcmGain\s*\(/);
+  });
+
+  it('retains the key physical passes and uniforms', () => {
+    expect(EMIT_FRAG).toContain('uniform vec3 uModState[32]');
+    expect(EMIT_FRAG).toContain('uniform float uPwmLevels');
+    expect(PRESENT_FRAG).toContain('uniform float uGlass');
+    expect(CAM_FRAG).toContain('uniform vec3 uAWB');
+  });
+});

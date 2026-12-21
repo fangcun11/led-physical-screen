@@ -1,0 +1,157 @@
+/**
+ * Hardware parameter drawer for the demo page.
+ * Kept separate from the engine so LedScreen has no DOM/UI dependency.
+ */
+export const HW_TABS = [
+  ['drive', '驱动'],
+  ['fault', '缺陷'],
+  ['optics', '光学 / 拍屏'],
+];
+
+export const HW_FIELDS = [
+  { k: 'pwmBits', tab: 'drive', label: 'PWM 灰度位深', min: 6, max: 14, step: 1, unit: 'bit' },
+  { k: 'pwmFreq', tab: 'drive', label: 'PWM 调光频率', min: 120, max: 720, step: 20, unit: 'Hz' },
+  { k: 'scanHz', tab: 'drive', label: '行扫描刷新率', min: 0, max: 60, step: 2, unit: 'Hz' },
+  { k: 'driverIC', tab: 'drive', label: '驱动 IC 误差', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'brightness', tab: 'drive', label: '系统亮度', min: 0.1, max: 1, step: 0.05, unit: '%' },
+  { k: 'dimMode', tab: 'drive', label: '调光方式', kind: 'select', options: ['电流模拟', 'PWM', '混合'] },
+  { k: 'pwmMode', tab: 'drive', label: '灰阶驱动方式', kind: 'select', options: ['普通 PWM', 'BCM 子场扫描', '打散 PWM'] },
+  { k: 'thermal', tab: 'drive', label: '动态热 / 压降', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'heatTau', tab: 'drive', label: '热时间常数', min: 0.5, max: 20, step: 0.5, unit: 's' },
+  { k: 'irDrop', tab: 'drive', label: '供电 IR 压降', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'ripple', tab: 'drive', label: 'DC-DC 电源纹波', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'driverDelay', tab: 'drive', label: '行驱动传播延迟', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'responseMs', tab: 'drive', label: '灯珠响应拖尾', min: 0, max: 150, step: 5, unit: 'ms' },
+  { k: 'ghosting', tab: 'drive', label: '行列串扰余辉', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'lowDrive', tab: 'drive', label: '低电流漂移', min: 0, max: 2, step: 0.1, unit: '×' },
+
+  { k: 'deadPixels', tab: 'fault', label: '坏点子像素', min: 0, max: 128, step: 2, unit: '颗' },
+  { k: 'weakPixels', tab: 'fault', label: '弱灯子像素', min: 0, max: 192, step: 4, unit: '颗' },
+  { k: 'stuckPixels', tab: 'fault', label: '常亮子像素', min: 0, max: 96, step: 2, unit: '颗' },
+  { k: 'blinkPixels', tab: 'fault', label: '闪烁子像素', min: 0, max: 96, step: 2, unit: '颗' },
+  { k: 'deadClusters', tab: 'fault', label: '坏点簇', min: 0, max: 12, step: 1, unit: '簇' },
+  { k: 'deadRows', tab: 'fault', label: '失效整行', min: 0, max: 4, step: 1, unit: '行' },
+  { k: 'deadCols', tab: 'fault', label: '失效整列', min: 0, max: 4, step: 1, unit: '列' },
+  { k: 'moduleFail', tab: 'fault', label: '失效模组', min: 0, max: 4, step: 1, unit: '块' },
+  { k: 'burnIn', tab: 'fault', label: '烧屏残影速率', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'hotAge', tab: 'fault', label: '热点加速老化', min: 0, max: 2, step: 0.1, unit: '×' },
+
+  { k: 'tolerance', tab: 'optics', label: '逐颗 / 模组公差', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'seam', tab: 'optics', label: '模组拼缝', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'assembly', tab: 'optics', label: '模组装配误差', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'mura', tab: 'optics', label: '压痕 / Mura 亮度场', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'bloom', tab: 'optics', label: 'HDR Bloom', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'viewAngle', tab: 'optics', label: '视角衰减', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'glass', tab: 'optics', label: '盖板重影 / AG 雾度', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'agingHours', tab: 'optics', label: '老化时长', min: 0, max: 30000, step: 500, unit: 'h' },
+  { k: 'camera', tab: 'optics', label: '拍屏模式', kind: 'toggle' },
+  { k: 'cameraStrength', tab: 'optics', label: '拍屏效果强度', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'isp', tab: 'optics', label: '相机 ISP 强度', min: 0, max: 2, step: 0.1, unit: '×' },
+];
+
+function fieldMarkup(f) {
+  if (f.kind === 'toggle') {
+    return `<label class="hw-row"><span class="hw-label">${f.label}</span>` +
+      `<input type="checkbox" data-k="${f.k}"><span class="hw-val" data-v="${f.k}"></span></label>`;
+  }
+  if (f.kind === 'select') {
+    return `<label class="hw-row"><span class="hw-label">${f.label}</span>` +
+      `<select data-k="${f.k}">${f.options.map((o, i) => `<option value="${i}">${o}</option>`).join('')}</select>` +
+      `<span class="hw-val" data-v="${f.k}" style="display:none"></span></label>`;
+  }
+  return `<label class="hw-row"><span class="hw-label">${f.label}</span>` +
+    `<input type="range" data-k="${f.k}" min="${f.min}" max="${f.max}" step="${f.step}">` +
+    `<span class="hw-val" data-v="${f.k}"></span></label>`;
+}
+
+export function formatHardwareValue(f, v) {
+  if (f.kind === 'toggle') return v > 0.5 ? '开' : '关';
+  if (f.kind === 'select') return f.options[Math.round(v)] || '';
+  switch (f.unit) {
+    case 'bit': return Math.round(v) + ' bit';
+    case '颗': return Math.round(v) + ' 颗';
+    case '簇': return Math.round(v) + ' 簇';
+    case '行': return Math.round(v) + ' 行';
+    case '列': return Math.round(v) + ' 列';
+    case '块': return Math.round(v) + ' 块';
+    case 'Hz': return Math.round(v) + ' Hz';
+    case 's': return Number(v).toFixed(1) + ' s';
+    case 'ms': return Math.round(v) + ' ms';
+    case 'h': return Math.round(v) + ' h';
+    case '%': return Math.round(v * 100) + '%';
+    default: return Number(v).toFixed(1) + '×';
+  }
+}
+
+export function initHardwarePanel(led) {
+  const hwPanel = document.getElementById('hwPanel');
+  const hwBody = document.getElementById('hwBody');
+  const hwTabs = document.getElementById('hwTabs');
+  if (!hwPanel || !hwBody || !hwTabs) throw new Error('Hardware panel markup is missing');
+
+  let activeTab = 'drive';
+  let renderedTab = '';
+  let panelOpen = false;
+
+  function renderTab() {
+    if (renderedTab === activeTab) return;
+    renderedTab = activeTab;
+    hwBody.innerHTML = HW_FIELDS.filter((f) => f.tab === activeTab).map(fieldMarkup).join('');
+    hwTabs.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.tab === activeTab));
+  }
+
+  function sync() {
+    if (renderedTab !== activeTab) renderTab();
+    const hw = led.getHardware();
+    for (const f of HW_FIELDS) {
+      if (f.tab !== activeTab) continue;
+      const inp = hwBody.querySelector(`[data-k="${f.k}"]`);
+      const out = hwBody.querySelector(`[data-v="${f.k}"]`);
+      if (!inp) continue;
+      if (f.kind === 'toggle') {
+        inp.checked = hw[f.k] > 0.5;
+        if (out) out.textContent = formatHardwareValue(f, hw[f.k]);
+      } else if (f.kind === 'select') {
+        if (document.activeElement !== inp) inp.value = String(Math.round(hw[f.k]));
+      } else {
+        if (document.activeElement !== inp) inp.value = hw[f.k];
+        if (out) out.textContent = formatHardwareValue(f, hw[f.k]);
+      }
+    }
+  }
+
+  function setOpen(v) {
+    panelOpen = !!v;
+    hwPanel.classList.toggle('open', panelOpen);
+    hwPanel.setAttribute('aria-hidden', panelOpen ? 'false' : 'true');
+    if (panelOpen) sync();
+  }
+
+  hwTabs.addEventListener('click', (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('button[data-tab]') : null;
+    if (!btn) return;
+    activeTab = btn.dataset.tab;
+    sync();
+  });
+  hwBody.addEventListener('input', (e) => {
+    if (!e.target || e.target.type !== 'range') return;
+    const k = e.target.dataset.k;
+    if (k) led.setHardware({ [k]: Number(e.target.value) });
+  });
+  hwBody.addEventListener('change', (e) => {
+    const t = e.target;
+    if (!t || t.type === 'range' || !t.dataset.k) return;
+    const k = t.dataset.k;
+    led.setHardware({ [k]: t.type === 'checkbox' ? (t.checked ? 1 : 0) : Number(t.value) });
+  });
+  document.getElementById('hwClose').addEventListener('click', () => setOpen(false));
+  document.getElementById('hwReset').addEventListener('click', () => led.resetHardware());
+  document.getElementById('hwClear').addEventListener('click', () => led.clearBurnIn());
+  sync();
+
+  return {
+    sync,
+    setOpen,
+    isOpen: () => panelOpen,
+  };
+}

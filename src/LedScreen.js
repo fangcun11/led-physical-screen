@@ -1,0 +1,895 @@
+import {
+  GW, GH, MODS_X, MODS_Y, MODS,
+  DEFAULT_EXPOSURE, MIN_EXPOSURE, MAX_EXPOSURE,
+  MAX_BACKING_WIDTH, MIN_BACKING_WIDTH,
+} from './constants.js';
+import { DEFAULT_HARDWARE, applyHardwarePatch } from './hardware.js';
+import {
+  VERT, EMIT_FRAG, PRE_FRAG, DOWN_FRAG, BLUR_FRAG, PRESENT_FRAG, CAM_FRAG,
+} from './shaders/index.js';
+
+function clamp8(v) {
+  return v < 0 ? 0 : (v > 255 ? 255 : Math.round(v));
+}
+
+/**
+ * Physical LED matrix simulator.
+ *
+ * Input: a 128×256 RGBA driver buffer (`led.sceneData`).
+ * Output: a WebGL2-rendered, physically-motivated LED panel:
+ *   Pass 1  driver IC / PWM / BCM / defects / thermal / rail / aging / burn-in / response → linear HDR emit
+ *   Pass 2  highlight prefilter + downsample
+ *   Pass 3  4-level separable Gaussian PSF (bloom)
+ *   Pass 4  SMD RGB chip layout, assembly, mura, seams, view angle, bloom composite, glass, tone map
+ *   Pass 5  optional photographed-screen ISP (AE / AWB / rolling PWM / glare)
+ */
+export class LedScreen {
+  constructor(canvas, options = {}) {
+    if (!canvas) throw new Error('LedScreen requires a canvas element');
+    this.canvas = canvas;
+    this.onHardwareChange = typeof options.onHardwareChange === 'function' ? options.onHardwareChange : null;
+
+    const gl = canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      powerPreference: 'high-performance',
+    });
+    if (!gl) throw new Error('WebGL2 is not supported by this browser');
+    this.gl = gl;
+
+    this.HW = { ...DEFAULT_HARDWARE };
+    const initialExposure = Number(options.exposure);
+    this.exposure = Number.isFinite(initialExposure)
+      ? Math.max(MIN_EXPOSURE, Math.min(MAX_EXPOSURE, initialExposure))
+      : DEFAULT_EXPOSURE;
+
+    /* ---------- dynamic simulation state ---------- */
+    this.simTime = 2.0;
+    this.loadTarget = 0;
+    this.lastLoad = 0;
+    this.heatNow = 0;
+    this.railNow = 0;
+    this.modLoad = new Float32Array(MODS);
+    this.modHeat = new Float32Array(MODS);
+    this.modSag = new Float32Array(MODS);
+    this.modAge = new Float32Array(MODS);
+    this.modTmp = new Float32Array(MODS);
+    this.modStateArr = new Float32Array(MODS * 3);
+    this.renderedModHeat = new Float32Array(MODS).fill(-1);
+    this.renderedRail = -1;
+    this.lastRender = 0;
+    this.avgR = 0;
+    this.avgG = 0;
+    this.avgB = 0;
+    this.trailUntil = 0;
+    this.trailHighUntil = 0;
+    this.trailSettle = false;
+    this.forceTailSettle = false;
+    this.camIsp = { ae: 1, awb: [1, 1, 1] };
+    this.scanActive = false;
+    this.scanRevealed = false;
+    this.scanChangePhase = 0;
+    this.firstFrame = true;
+    this.burnDirty = false;
+    this.shownBuf = new Uint8Array(GW * GH * 4);
+    this.pendingBuf = new Uint8Array(GW * GH * 4);
+    this.burnBuf = new Float32Array(GW * GH * 3);
+    this.burnTexData = new Uint8Array(GW * GH * 4);
+    this.burnAccum = 0;
+    this.sceneBuf = new Uint8Array(GW * GH * 4);
+    this.LIN_LUT = new Float32Array(256);
+    for (let i = 0; i < 256; i++) this.LIN_LUT[i] = Math.pow(i / 255, 2.2);
+
+    /* ---------- WebGL2 pipeline ---------- */
+    this.VERT = VERT;
+    this.programs = {
+      emit: this._makeProgram(EMIT_FRAG),
+      pre: this._makeProgram(PRE_FRAG),
+      down: this._makeProgram(DOWN_FRAG),
+      blur: this._makeProgram(BLUR_FRAG),
+      present: this._makeProgram(PRESENT_FRAG),
+      cam: this._makeProgram(CAM_FRAG),
+    };
+    this._initUniforms();
+
+    this.vao = gl.createVertexArray();
+    gl.bindVertexArray(this.vao);
+
+    /* HDR 缓冲：支持 RGBA16F 时用半浮点，否则 8-bit 线性存储并缩放 4 倍 */
+    this.useHalf = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+    this.HDR_SCALE = this.useHalf ? 1.0 : 4.0;
+
+    this.sceneTex = this._makeTex(GW, GH, gl.RGBA8, gl.UNSIGNED_BYTE, gl.NEAREST);
+    this.burnTex = this._makeTex(GW, GH, gl.RGBA8, gl.UNSIGNED_BYTE, gl.NEAREST);
+    this.emitA = this._makeTarget(GW, GH);
+    this.emitB = this._makeTarget(GW, GH);
+    this.curEmit = this.emitA;
+    this.prevEmit = this.emitB;
+    this.emitFrames = 0;
+    this.lastEmitSimTime = -1;
+
+    this.levels = [];
+    let lw = GW / 2;
+    let lh = GH / 2;
+    for (let i = 0; i < 4; i++) {
+      this.levels.push({ a: this._makeTarget(lw, lh), b: this._makeTarget(lw, lh), w: lw, h: lh });
+      lw = Math.max(2, lw / 2);
+      lh = Math.max(2, lh / 2);
+    }
+    this.viewT = null;
+
+    /* Initial burn texture (black, opaque alpha) and initial scene upload. */
+    this.uploadBurn();
+    this.uploadShown();
+
+    if (options.hardware && typeof options.hardware === 'object') {
+      this.setHardware(options.hardware);
+    } else if (this.onHardwareChange) {
+      this.onHardwareChange(this.getHardware());
+    }
+  }
+
+  /* ================= WebGL helpers ================= */
+  _compile(type, src) {
+    const gl = this.gl;
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, src);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(shader) || 'shader compile error';
+      gl.deleteShader(shader);
+      throw new Error(log);
+    }
+    return shader;
+  }
+
+  _makeProgram(fragmentSrc) {
+    const gl = this.gl;
+    const program = gl.createProgram();
+    const vs = this._compile(gl.VERTEX_SHADER, VERT);
+    const fs = this._compile(gl.FRAGMENT_SHADER, fragmentSrc);
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const log = gl.getProgramInfoLog(program) || 'program link error';
+      gl.deleteProgram(program);
+      throw new Error(log);
+    }
+    return program;
+  }
+
+  _loc(program, name) {
+    return this.gl.getUniformLocation(program, name);
+  }
+
+  _initUniforms() {
+    const { emit: emitP, pre: preP, down: downP, blur: blurP, present: presentP, cam: camP } = this.programs;
+    this.UE = {
+      scene: this._loc(emitP, 'uScene'), burn: this._loc(emitP, 'uBurn'), prev: this._loc(emitP, 'uPrevEmit'),
+      heat: this._loc(emitP, 'uHeat'), modState: this._loc(emitP, 'uModState[0]'), hdr: this._loc(emitP, 'uHdrScale'),
+      defA: this._loc(emitP, 'uDefA'), defB: this._loc(emitP, 'uDefB'), tol: this._loc(emitP, 'uTol'),
+      thermal: this._loc(emitP, 'uThermal'), driver: this._loc(emitP, 'uDriver'),
+      pwm: this._loc(emitP, 'uPwmLevels'), pwmMode: this._loc(emitP, 'uPwmMode'),
+      burnAmt: this._loc(emitP, 'uBurnAmt'), time: this._loc(emitP, 'uTime'),
+      dim: this._loc(emitP, 'uDim'), dimMode: this._loc(emitP, 'uDimMode'), age: this._loc(emitP, 'uAge'),
+      irDrop: this._loc(emitP, 'uIrDrop'), ripple: this._loc(emitP, 'uRipple'),
+      resp: this._loc(emitP, 'uRespMs'), dt: this._loc(emitP, 'uDt'),
+    };
+    this.UP = { src: this._loc(preP, 'uSrc'), thr: this._loc(preP, 'uThr'), knee: this._loc(preP, 'uKnee') };
+    this.UD = { src: this._loc(downP, 'uSrc') };
+    this.UB = { src: this._loc(blurP, 'uSrc'), dir: this._loc(blurP, 'uDir'), size: this._loc(blurP, 'uSize') };
+    this.UPR = {
+      emit: this._loc(presentP, 'uEmit'), b1: this._loc(presentP, 'uB1'), b2: this._loc(presentP, 'uB2'),
+      b3: this._loc(presentP, 'uB3'), b4: this._loc(presentP, 'uB4'), phys: this._loc(presentP, 'uPhys'),
+      hdr: this._loc(presentP, 'uHdrScale'), exp: this._loc(presentP, 'uExposure'), amb: this._loc(presentP, 'uAmbient'),
+      bloom: this._loc(presentP, 'uBloom'), ghost: this._loc(presentP, 'uGhost'), seam: this._loc(presentP, 'uSeam'),
+      view: this._loc(presentP, 'uViewAngle'), tol: this._loc(presentP, 'uTolerance'),
+      assembly: this._loc(presentP, 'uAssembly'), mura: this._loc(presentP, 'uMura'), glass: this._loc(presentP, 'uGlass'),
+    };
+    this.UC = {
+      view: this._loc(camP, 'uView'), phys: this._loc(camP, 'uPhys'), time: this._loc(camP, 'uTime'),
+      cam: this._loc(camP, 'uCam'), pwmFreq: this._loc(camP, 'uPwmFreq'), duty: this._loc(camP, 'uDuty'),
+      isp: this._loc(camP, 'uIsp'), ripple: this._loc(camP, 'uRipple'),
+      ae: this._loc(camP, 'uAE'), awb: this._loc(camP, 'uAWB'),
+    };
+  }
+
+  _makeTex(w, h, internal, type, filter) {
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, gl.RGBA, type, null);
+    return tex;
+  }
+
+  _makeTarget(w, h) {
+    const gl = this.gl;
+    const internal = this.useHalf ? gl.RGBA16F : gl.RGBA8;
+    const type = this.useHalf ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+    const tex = this._makeTex(w, h, internal, type, gl.LINEAR);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return { tex, fbo, w, h };
+  }
+
+  _ensureViewT(w, h) {
+    if (this.viewT && this.viewT.w === w && this.viewT.h === h) return this.viewT;
+    if (this.viewT) {
+      this.gl.deleteFramebuffer(this.viewT.fbo);
+      this.gl.deleteTexture(this.viewT.tex);
+    }
+    this.viewT = this._makeTarget(w, h);
+    return this.viewT;
+  }
+
+  bindTex(unit, tex) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+  }
+
+  drawFS() {
+    this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
+  }
+
+  /* ================= hardware interface ================= */
+  getHardware() {
+    return { ...this.HW };
+  }
+
+  setHardware(patch) {
+    const flags = applyHardwarePatch(this.HW, patch);
+    if (flags.camToggled) {
+      this.camIsp.ae = 1;
+      this.camIsp.awb[0] = 1;
+      this.camIsp.awb[1] = 1;
+      this.camIsp.awb[2] = 1;
+    }
+    if (this.HW.responseMs > 4) this.kickTrail(0);
+    if (flags.scanTouched && this.HW.scanHz <= 0) this.completeScanImmediate();
+    if (this.onHardwareChange) this.onHardwareChange(this.getHardware());
+    if (this.canvas.width && this.canvas.height) this.renderPipeline();
+    return this.getHardware();
+  }
+
+  resetHardware() {
+    this.setHardware({ ...DEFAULT_HARDWARE });
+    this.resetThermalState();
+    this.camIsp.ae = 1;
+    this.camIsp.awb[0] = 1;
+    this.camIsp.awb[1] = 1;
+    this.camIsp.awb[2] = 1;
+    if (this.gl && this.canvas.width && this.canvas.height) this.renderPipeline();
+  }
+
+  get exposureValue() {
+    return this.exposure;
+  }
+
+  setExposure(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return this.exposure;
+    this.exposure = Math.max(MIN_EXPOSURE, Math.min(MAX_EXPOSURE, n));
+    if (this.canvas.width && this.canvas.height) this.renderPipeline();
+    return this.exposure;
+  }
+
+  dimDuty() {
+    const d = Math.max(0.05, Math.min(1, this.HW.brightness));
+    if (this.HW.dimMode === 0) return 1.0;
+    if (this.HW.dimMode === 1) return d;
+    return Math.pow(d, 0.65);
+  }
+
+  /* ================= render pipeline ================= */
+  renderPipeline() {
+    const gl = this.gl;
+    const canvas = this.canvas;
+    if (!canvas.width || !canvas.height) return;
+
+    const { emit: emitP, pre: preP, down: downP, blur: blurP, present: presentP, cam: camP } = this.programs;
+    const { UE, UP, UD, UB, UPR, UC } = this;
+    const HW = this.HW;
+    const levels = this.levels;
+
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(this.vao);
+
+    const settleEmit = this.forceTailSettle;
+    this.forceTailSettle = false;
+    let dtEmit = 0.0;
+    if (this.emitFrames > 0 && this.lastEmitSimTime >= 0) {
+      dtEmit = settleEmit ? 10.0 : Math.min(0.12, Math.max(0.001, this.simTime - this.lastEmitSimTime));
+    }
+
+    this.computePowerSag();
+
+    /* Pass 1: 驱动 IC → 灰阶调制 / 缺陷 / 二维热场 / 电源 / 老化 / 残影 / 响应拖尾 → HDR 发光场 */
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.curEmit.fbo);
+    gl.viewport(0, 0, GW, GH);
+    gl.useProgram(emitP);
+    this.bindTex(0, this.sceneTex);
+    this.bindTex(1, this.burnTex);
+    this.bindTex(2, this.prevEmit.tex);
+    gl.uniform1i(UE.scene, 0);
+    gl.uniform1i(UE.burn, 1);
+    gl.uniform1i(UE.prev, 2);
+    gl.uniform2f(UE.heat, Math.max(0, Math.min(1.2, this.heatNow)), Math.max(0, Math.min(1.2, this.railNow)));
+    gl.uniform3fv(UE.modState, this.modStateArr);
+    gl.uniform1f(UE.hdr, this.HDR_SCALE);
+    gl.uniform4f(
+      UE.defA,
+      HW.deadPixels / (3 * GW * GH),
+      HW.weakPixels / (3 * GW * GH),
+      HW.stuckPixels / (3 * GW * GH),
+      HW.blinkPixels / (3 * GW * GH),
+    );
+    gl.uniform4f(
+      UE.defB,
+      HW.deadRows / GH,
+      HW.deadCols / GW,
+      HW.moduleFail / 32,
+      HW.deadClusters / 32,
+    );
+    gl.uniform2f(UE.tol, HW.tolerance, HW.lowDrive);
+    gl.uniform1f(UE.thermal, HW.thermal);
+    gl.uniform1f(UE.driver, HW.driverIC);
+    gl.uniform1f(UE.pwm, Math.pow(2, HW.pwmBits) - 1);
+    gl.uniform1f(UE.pwmMode, HW.pwmMode);
+    gl.uniform1f(UE.burnAmt, 0.62);
+    gl.uniform1f(UE.time, this.simTime);
+    gl.uniform1f(UE.dim, HW.brightness);
+    gl.uniform1f(UE.dimMode, HW.dimMode);
+    gl.uniform1f(UE.age, HW.agingHours);
+    gl.uniform1f(UE.irDrop, HW.irDrop);
+    gl.uniform1f(UE.ripple, HW.ripple);
+    gl.uniform1f(UE.resp, HW.responseMs);
+    gl.uniform1f(UE.dt, dtEmit);
+    this.drawFS();
+
+    /* Pass 2: 高光阈值 + 降采样 64×128 */
+    gl.bindFramebuffer(gl.FRAMEBUFFER, levels[0].a.fbo);
+    gl.viewport(0, 0, levels[0].w, levels[0].h);
+    gl.useProgram(preP);
+    this.bindTex(0, this.curEmit.tex);
+    gl.uniform1i(UP.src, 0);
+    gl.uniform1f(UP.thr, 2.0 / this.HDR_SCALE);
+    gl.uniform1f(UP.knee, 1.0 / this.HDR_SCALE);
+    this.drawFS();
+
+    /* Pass 3: 4 级下采样 + 可分离高斯 PSF */
+    for (let i = 0; i < levels.length; i++) {
+      const lv = levels[i];
+      if (i > 0) {
+        const prev = levels[i - 1];
+        gl.bindFramebuffer(gl.FRAMEBUFFER, lv.a.fbo);
+        gl.viewport(0, 0, lv.w, lv.h);
+        gl.useProgram(downP);
+        this.bindTex(0, prev.a.tex);
+        gl.uniform1i(UD.src, 0);
+        this.drawFS();
+      }
+      gl.useProgram(blurP);
+      gl.uniform1i(UB.src, 0);
+      gl.uniform2i(UB.size, lv.w, lv.h);
+      /* 横向 */
+      this.bindTex(0, lv.a.tex);
+      gl.uniform2i(UB.dir, 1, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, lv.b.fbo);
+      gl.viewport(0, 0, lv.w, lv.h);
+      this.drawFS();
+      /* 纵向 */
+      this.bindTex(0, lv.b.tex);
+      gl.uniform2i(UB.dir, 0, 1);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, lv.a.fbo);
+      this.drawFS();
+    }
+
+    /* Pass 4: 灯珠物理成像 + 装配/Mura/盖板 + Bloom 合成 + 曝光/色域回转/色调映射 */
+    const useCam = HW.camera > 0.5 && HW.cameraStrength > 0.01;
+    let dstFbo = null;
+    if (useCam) dstFbo = this._ensureViewT(canvas.width, canvas.height).fbo;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.useProgram(presentP);
+    this.bindTex(0, this.curEmit.tex);
+    this.bindTex(1, levels[0].a.tex);
+    this.bindTex(2, levels[1].a.tex);
+    this.bindTex(3, levels[2].a.tex);
+    this.bindTex(4, levels[3].a.tex);
+    gl.uniform1i(UPR.emit, 0);
+    gl.uniform1i(UPR.b1, 1);
+    gl.uniform1i(UPR.b2, 2);
+    gl.uniform1i(UPR.b3, 3);
+    gl.uniform1i(UPR.b4, 4);
+    gl.uniform2f(UPR.phys, canvas.width, canvas.height);
+    gl.uniform1f(UPR.hdr, this.HDR_SCALE);
+    gl.uniform1f(UPR.exp, this.exposure);
+    gl.uniform1f(UPR.amb, 0.55);
+    gl.uniform1f(UPR.bloom, HW.bloom);
+    gl.uniform1f(UPR.ghost, HW.ghosting);
+    gl.uniform1f(UPR.seam, HW.seam);
+    gl.uniform1f(UPR.view, HW.viewAngle);
+    gl.uniform1f(UPR.tol, HW.tolerance);
+    gl.uniform1f(UPR.assembly, HW.assembly);
+    gl.uniform1f(UPR.mura, HW.mura);
+    gl.uniform1f(UPR.glass, HW.glass);
+    this.drawFS();
+
+    /* Pass 5（可选）: 拍屏模式 + 相机 ISP */
+    if (useCam) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.useProgram(camP);
+      this.bindTex(0, this.viewT.tex);
+      gl.uniform1i(UC.view, 0);
+      gl.uniform2f(UC.phys, canvas.width, canvas.height);
+      gl.uniform1f(UC.time, this.simTime);
+      gl.uniform1f(UC.cam, HW.cameraStrength);
+      gl.uniform1f(UC.pwmFreq, HW.pwmFreq);
+      gl.uniform1f(UC.duty, this.dimDuty());
+      gl.uniform1f(UC.isp, HW.isp);
+      gl.uniform1f(UC.ripple, HW.ripple);
+      gl.uniform1f(UC.ae, this.camIsp.ae);
+      gl.uniform3f(UC.awb, this.camIsp.awb[0], this.camIsp.awb[1], this.camIsp.awb[2]);
+      this.drawFS();
+    }
+    this.bindTex(0, this.sceneTex);
+    this.bindTex(1, this.burnTex);
+
+    /* 交换发光缓冲：当前输出成为下一帧的拖尾历史 */
+    const swapTmp = this.curEmit;
+    this.curEmit = this.prevEmit;
+    this.prevEmit = swapTmp;
+    this.emitFrames++;
+    this.lastEmitSimTime = this.simTime;
+  }
+
+  /* ================= simulation state ================= */
+  uploadShown() {
+    const gl = this.gl;
+    this.bindTex(0, this.sceneTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, GW, GH, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.shownBuf);
+  }
+
+  uploadBurn() {
+    const gl = this.gl;
+    for (let i = 0; i < GW * GH; i++) {
+      const k = i * 3;
+      const j = i * 4;
+      this.burnTexData[j] = clamp8(this.burnBuf[k] * 255);
+      this.burnTexData[j + 1] = clamp8(this.burnBuf[k + 1] * 255);
+      this.burnTexData[j + 2] = clamp8(this.burnBuf[k + 2] * 255);
+      this.burnTexData[j + 3] = 255;
+    }
+    this.bindTex(1, this.burnTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, GW, GH, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.burnTexData);
+    this.bindTex(0, this.sceneTex);
+  }
+
+  kickTrail(ms) {
+    if (this.HW.responseMs > 4) {
+      const now = performance.now();
+      const extra = ms || 0;
+      this.trailHighUntil = Math.max(this.trailHighUntil, now + 140 + this.HW.responseMs * 4 + extra);
+      this.trailUntil = Math.max(this.trailUntil, now + 160 + this.HW.responseMs * 12 + extra);
+      this.trailSettle = true;
+    }
+  }
+
+  resetThermalState() {
+    this.modLoad.fill(0);
+    this.modHeat.fill(0);
+    this.modSag.fill(0);
+    this.modAge.fill(0);
+    this.modStateArr.fill(0);
+    this.heatNow = 0;
+    this.railNow = 0;
+    this.lastLoad = 0;
+    this.loadTarget = 0;
+    this.renderedModHeat.fill(-1);
+    this.renderedRail = -1;
+    this.emitFrames = 0;
+    this.lastEmitSimTime = -1;
+    this.trailUntil = 0;
+    this.trailHighUntil = 0;
+    this.trailSettle = false;
+    this.forceTailSettle = false;
+  }
+
+  clearBurnIn() {
+    this.burnBuf.fill(0);
+    this.burnTexData.fill(0);
+    for (let i = 0; i < GW * GH; i++) this.burnTexData[i * 4 + 3] = 255;
+    this.burnAccum = 0;
+    this.burnDirty = false;
+    this.modAge.fill(0);
+    this.kickTrail(0);
+    if (this.gl) {
+      this.uploadBurn();
+      if (this.canvas.width && this.canvas.height) this.renderPipeline();
+    }
+  }
+
+  completeScanImmediate() {
+    if (!this.gl) return;
+    this.pendingBuf.set(this.sceneBuf);
+    this.shownBuf.set(this.pendingBuf);
+    this.uploadShown();
+    this.scanActive = false;
+    this.scanRevealed = false;
+    this.firstFrame = false;
+  }
+
+  /* 行扫描 + 行驱动传播延迟：扫描线经过的像素才切到新帧；右侧列按 driverDelay 滞后（斜切） */
+  composeScan(now) {
+    if (!this.scanActive || !this.gl) return false;
+    const hz = Math.max(1, this.HW.scanHz);
+    const curPhase = ((now / 1000) * hz) % 1;
+    if (!this.scanRevealed && curPhase < this.scanChangePhase) this.scanRevealed = true;
+    if (this.scanRevealed) {
+      this.shownBuf.set(this.pendingBuf);
+      this.uploadShown();
+      this.scanActive = false;
+      return true;
+    }
+    const delta = curPhase - this.scanChangePhase;
+    if (delta <= 0) return false;
+    const skewRows = Math.max(0, Math.min(2, this.HW.driverDelay)) * 3.0;
+    let changed = false;
+    for (let y = 0; y < GH; y++) {
+      const rowBase = y * GW * 4;
+      const yFrac = y / GH;
+      for (let x = 0; x < GW; x++) {
+        const pos = yFrac - (skewRows * x) / (GW * GH);
+        let d = (pos - this.scanChangePhase) % 1;
+        if (d < 0) d += 1;
+        if (d <= delta) {
+          const j = rowBase + x * 4;
+          this.shownBuf[j] = this.pendingBuf[j];
+          this.shownBuf[j + 1] = this.pendingBuf[j + 1];
+          this.shownBuf[j + 2] = this.pendingBuf[j + 2];
+          this.shownBuf[j + 3] = this.pendingBuf[j + 3];
+          changed = true;
+        }
+      }
+    }
+    if (!changed) return false;
+    this.uploadShown();
+    return true;
+  }
+
+  scheduleScan(now) {
+    this.pendingBuf.set(this.sceneBuf);
+    this.kickTrail(0);
+    if (this.firstFrame || this.HW.scanHz <= 0) {
+      this.shownBuf.set(this.pendingBuf);
+      this.uploadShown();
+      this.scanActive = false;
+      this.scanRevealed = true;
+      this.firstFrame = false;
+      this.renderedModHeat.set(this.modHeat);
+      this.renderedRail = this.railNow;
+      this.lastRender = now;
+      this.burnDirty = false;
+      this.renderPipeline();
+      return true;
+    }
+    this.scanActive = true;
+    this.scanRevealed = false;
+    this.scanChangePhase = ((now / 1000) * this.HW.scanHz) % 1;
+    this.composeScan(now);
+    /* 新内容在下一次 rAF 起逐像素行揭露；先不在事件回调里阻塞整帧 */
+    return false;
+  }
+
+  updateThermal(dt) {
+    if (dt <= 0) return;
+    const tauH = Math.max(0.2, this.HW.heatTau);
+    const kTherm = Math.max(0, Math.min(2, this.HW.thermal));
+    const aHeat = 1 - Math.exp(-dt / tauH);
+    const aDiff = 1 - Math.exp(-dt / Math.max(0.08, tauH * 0.16));
+    /* 每个 32×32 模组各自的发热 RC */
+    for (let i = 0; i < MODS; i++) {
+      const target = Math.max(0, Math.min(1.2, this.modLoad[i] * kTherm));
+      this.modHeat[i] += (target - this.modHeat[i]) * aHeat;
+    }
+    /* 二维热扩散：四邻域耦合 + 边缘模组额外散热 */
+    this.modTmp.set(this.modHeat);
+    for (let by = 0; by < MODS_Y; by++) {
+      for (let bx = 0; bx < MODS_X; bx++) {
+        const i = by * MODS_X + bx;
+        let sum = 0;
+        let n = 0;
+        if (bx > 0) { sum += this.modTmp[i - 1]; n++; }
+        if (bx < MODS_X - 1) { sum += this.modTmp[i + 1]; n++; }
+        if (by > 0) { sum += this.modTmp[i - MODS_X]; n++; }
+        if (by < MODS_Y - 1) { sum += this.modTmp[i + MODS_X]; n++; }
+        const avgN = n ? sum / n : this.modTmp[i];
+        let nh = this.modTmp[i] + (avgN - this.modTmp[i]) * aDiff;
+        if (bx === 0 || bx === MODS_X - 1 || by === 0 || by === MODS_Y - 1) nh -= nh * aDiff * 0.015;
+        this.modHeat[i] = Math.max(0, Math.min(1.3, nh));
+      }
+    }
+    /* 热点加速老化：热区模组累积更多小时数（默认关闭加速；开启后用于演示热点处偏暖变暗） */
+    for (let i = 0; i < MODS; i++) {
+      const nt = this.modHeat[i] / 1.2 + 0.18 * Math.min(1.2, this.railNow);
+      if (this.HW.hotAge > 0.001 && nt > 0.03) {
+        this.modAge[i] = Math.min(2.0e6, this.modAge[i] + dt * 110 * this.HW.hotAge * Math.pow(nt, 1.4) * kTherm);
+      }
+    }
+    /* 电源轨瞬态：全屏总负载 RC */
+    this.railNow += (this.loadTarget - this.railNow) * (1 - Math.exp(-dt / 0.14));
+    if (this.railNow < 0) this.railNow = 0;
+    let hs = 0;
+    for (let i = 0; i < MODS; i++) hs += this.modHeat[i];
+    this.heatNow = hs / MODS;
+  }
+
+  updateCamIsp(dt) {
+    if (!(this.HW.camera > 0.5 && this.HW.cameraStrength > 0.01) || this.HW.isp <= 0.001) return;
+    if (dt <= 0) return;
+    const lum = Math.max(0.002, 0.2126 * this.avgR + 0.7152 * this.avgG + 0.0722 * this.avgB);
+    const lumDisp = Math.max(0.015, lum * Math.max(0.12, this.HW.brightness));
+    const targetAE = Math.max(0.80, Math.min(1.45, 0.24 / lumDisp));
+    this.camIsp.ae += (targetAE - this.camIsp.ae) * (1 - Math.exp(-dt / 0.55));
+    const mr = (this.avgR + this.avgG + this.avgB) / 3 + 1e-4;
+    const targetR = Math.max(0.82, Math.min(1.22, Math.pow(mr / (this.avgR + 1e-4), 0.42)));
+    const targetB = Math.max(0.82, Math.min(1.22, Math.pow(mr / (this.avgB + 1e-4), 0.42)));
+    const kWB = 1 - Math.exp(-dt / 1.1);
+    this.camIsp.awb[0] += (targetR - this.camIsp.awb[0]) * kWB;
+    this.camIsp.awb[1] = 1;
+    this.camIsp.awb[2] += (targetB - this.camIsp.awb[2]) * kWB;
+  }
+
+  updateBurn(dt) {
+    if (this.HW.burnIn <= 0.001) { this.burnAccum = 0; return; }
+    this.burnAccum += dt;
+    if (this.burnAccum < 0.09) return;
+    const step = Math.min(0.5, this.burnAccum);
+    this.burnAccum = 0;
+    const rate = 0.055 * this.HW.burnIn * step;
+    let changed = false;
+    for (let i = 0; i < GW * GH; i++) {
+      const j = i * 4;
+      const k = i * 3;
+      const r = this.LIN_LUT[this.sceneBuf[j]] * rate;
+      const g = this.LIN_LUT[this.sceneBuf[j + 1]] * rate;
+      const b = this.LIN_LUT[this.sceneBuf[j + 2]] * rate;
+      if (r > 0.00002 && this.burnBuf[k] < 1) { this.burnBuf[k] = Math.min(1, this.burnBuf[k] + r); changed = true; }
+      if (g > 0.00002 && this.burnBuf[k + 1] < 1) { this.burnBuf[k + 1] = Math.min(1, this.burnBuf[k + 1] + g); changed = true; }
+      if (b > 0.00002 && this.burnBuf[k + 2] < 1) { this.burnBuf[k + 2] = Math.min(1, this.burnBuf[k + 2] + b); changed = true; }
+    }
+    if (changed) {
+      this.uploadBurn();
+      this.burnDirty = true;
+      this.kickTrail(120);
+    }
+  }
+
+  /* 场景线性亮度 / 颜色统计：全局平均 + 每 32×32 模组负载（底部模组编号 0..31） */
+  computeLoad() {
+    this.modLoad.fill(0);
+    let sum = 0;
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    const data = this.sceneBuf;
+    for (let y = 0; y < GH; y++) {
+      const by = MODS_Y - 1 - (y >> 5);
+      const mRow = by * MODS_X;
+      const rowBase = y * GW;
+      for (let x = 0; x < GW; x++) {
+        const j = (rowBase + x) * 4;
+        const r = this.LIN_LUT[data[j]];
+        const g = this.LIN_LUT[data[j + 1]];
+        const b = this.LIN_LUT[data[j + 2]];
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        sum += l;
+        sr += r;
+        sg += g;
+        sb += b;
+        this.modLoad[mRow + (x >> 5)] += l;
+      }
+    }
+    const n = GW * GH;
+    this.avgR = sr / n;
+    this.avgG = sg / n;
+    this.avgB = sb / n;
+    for (let i = 0; i < MODS; i++) {
+      this.modLoad[i] = Math.max(0, Math.min(1.2, (this.modLoad[i] / 1024) * 2.2));
+    }
+    return Math.max(0, Math.min(1.2, (sum / n) * 2.2));
+  }
+
+  /* 供电分配网络：顶部汇流排进线；列向电流叠加 + 横向母线电阻 → 每模组 IR 压降，写入 modSag / modStateArr */
+  computePowerSag() {
+    const colTotal = [0, 0, 0, 0];
+    for (let by = 0; by < MODS_Y; by++) {
+      for (let bx = 0; bx < MODS_X; bx++) colTotal[bx] += this.modLoad[by * MODS_X + bx];
+    }
+    for (let bx = 0; bx < MODS_X; bx++) {
+      const dist = bx < 2 ? (1.5 - bx) : (bx - 1.5);
+      let above = 0;
+      for (let by = MODS_Y - 1; by >= 0; by--) {
+        const i = by * MODS_X + bx;
+        const own = this.modLoad[i];
+        const vert = 0.07 * (above + 0.5 * own) * (1 + 0.15 * this.modHeat[i]);
+        const horiz = 0.09 * colTotal[bx] * dist;
+        this.modSag[i] = Math.max(0, Math.min(2.4, vert + horiz));
+        above += own;
+        this.modStateArr[i * 3] = Math.max(0, Math.min(1.3, this.modHeat[i]));
+        this.modStateArr[i * 3 + 1] = this.modSag[i];
+        this.modStateArr[i * 3 + 2] = this.modAge[i];
+      }
+    }
+  }
+
+  /* ================= content / frame lifecycle ================= */
+  get sceneData() {
+    return this.sceneBuf;
+  }
+
+  resetEmitHistory() {
+    this.emitFrames = 0;
+    this.lastEmitSimTime = -1;
+  }
+
+  /**
+   * Upload whatever was drawn into `sceneData` as the newest frame, run the row scan
+   * scheduler and return true when the frame was presented immediately.
+   */
+  presentScene(now = performance.now()) {
+    this.loadTarget = this.computeLoad();
+    this.lastLoad = this.loadTarget;
+    return this.scheduleScan(typeof now === 'number' ? now : performance.now());
+  }
+
+  /** Advance the continuous physical simulation by `dt` seconds. */
+  advance(dt) {
+    if (!(dt > 0)) return;
+    this.simTime += dt;
+    this.updateThermal(dt);
+    this.updateCamIsp(dt);
+    this.updateBurn(dt);
+  }
+
+  maxThermalDiff() {
+    let d = 0;
+    for (let i = 0; i < MODS; i++) {
+      const x = Math.abs(this.modHeat[i] - this.renderedModHeat[i]);
+      if (x > d) d = x;
+    }
+    return d;
+  }
+
+  renderNow(now) {
+    this.renderedModHeat.set(this.modHeat);
+    this.renderedRail = this.railNow;
+    this.lastRender = now;
+    this.burnDirty = false;
+    this.renderPipeline();
+  }
+
+  /**
+   * Decide whether this animation frame needs a WebGL pass (scan line, BCM/PWM,
+   * camera ISP, blinking defects, thermal drift, ripple, burn-in, response tail).
+   */
+  maybeRender(now, force = false) {
+    if (!this.gl || !this.canvas.width || !this.canvas.height) return false;
+    let scanUploaded = false;
+    if (this.scanActive) scanUploaded = this.composeScan(now);
+
+    let fps = 0;
+    if (this.scanActive) fps = Math.max(fps, 28);
+    if (this.HW.pwmMode === 1) fps = Math.max(fps, 18);
+    else if (this.HW.pwmMode === 2) fps = Math.max(fps, 12);
+    if (this.HW.camera > 0.5 && this.HW.cameraStrength > 0.01) fps = Math.max(fps, 24);
+    if (this.HW.blinkPixels > 0) fps = Math.max(fps, 12);
+    if (this.HW.thermal > 0.001 && (this.maxThermalDiff() > 0.0015 || Math.abs(this.railNow - this.renderedRail) > 0.002)) {
+      fps = Math.max(fps, 10);
+    }
+    if (this.HW.hotAge > 0.001 && this.HW.thermal > 0.001) fps = Math.max(fps, 2);
+    if (this.HW.ripple > 0.001) fps = Math.max(fps, 8);
+    if (this.burnDirty) fps = Math.max(fps, 8);
+
+    let settleNow = false;
+    if (this.HW.responseMs > 4) {
+      if (now < this.trailHighUntil) fps = Math.max(fps, 20);
+      else if (now < this.trailUntil) fps = Math.max(fps, 10);
+      else if (this.trailSettle) {
+        settleNow = true;
+        this.trailSettle = false;
+      }
+    }
+
+    const due = !this.lastRender || (now - this.lastRender) >= (1000 / Math.max(1, fps) - 1.5);
+    if (force || scanUploaded || settleNow || (fps > 0 && due)) {
+      if (settleNow) this.forceTailSettle = true;
+      this.renderNow(now);
+      return true;
+    }
+    return false;
+  }
+
+  /** Fit the 1:2 canvas into a viewport and resize the backing store like the prototype. */
+  layout(viewportW = window.innerWidth, viewportH = window.innerHeight, dpr = window.devicePixelRatio || 1) {
+    const canvas = this.canvas;
+    const fit = Math.min(viewportW / GW, viewportH / GH);
+    const cssW = Math.max(GW, Math.floor(GW * fit));
+    const cssH = cssW * 2;
+    canvas.style.width = cssW + 'px';
+    canvas.style.height = cssH + 'px';
+    const dprClamped = Math.min(dpr || 1, 3.5);
+    let bw = Math.max(MIN_BACKING_WIDTH, Math.round(cssW * dprClamped));
+    let bh = bw * 2;
+    if (bw > MAX_BACKING_WIDTH) {
+      bw = MAX_BACKING_WIDTH;
+      bh = MAX_BACKING_WIDTH * 2;
+    }
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
+    }
+    this.renderPipeline();
+  }
+
+  getState() {
+    const canvas = this.canvas;
+    return {
+      load: this.lastLoad,
+      loadTarget: this.loadTarget,
+      heat: +this.heatNow.toFixed(4),
+      rail: +this.railNow.toFixed(4),
+      scanActive: this.scanActive,
+      camera: this.HW.camera > 0.5,
+      simTime: +this.simTime.toFixed(2),
+      halfFloat: this.useHalf,
+      hdrScale: this.HDR_SCALE,
+      size: [canvas.width, canvas.height],
+      cellPx: canvas.width / GW,
+      modHeat: Array.from(this.modHeat, (v) => +v.toFixed(4)),
+      modSag: Array.from(this.modSag, (v) => +v.toFixed(3)),
+      modAge: Array.from(this.modAge, (v) => Math.round(v)),
+      camAE: +this.camIsp.ae.toFixed(3),
+      camAWB: this.camIsp.awb.map((v) => +v.toFixed(3)),
+      emitFrames: this.emitFrames,
+      trailUntil: +this.trailUntil.toFixed(0),
+      hardware: this.getHardware(),
+    };
+  }
+
+  dispose() {
+    const gl = this.gl;
+    if (!gl) return;
+    for (const program of Object.values(this.programs)) gl.deleteProgram(program);
+    for (const target of [this.emitA, this.emitB]) {
+      gl.deleteFramebuffer(target.fbo);
+      gl.deleteTexture(target.tex);
+    }
+    for (const lv of this.levels) {
+      for (const target of [lv.a, lv.b]) {
+        gl.deleteFramebuffer(target.fbo);
+        gl.deleteTexture(target.tex);
+      }
+    }
+    if (this.viewT) {
+      gl.deleteFramebuffer(this.viewT.fbo);
+      gl.deleteTexture(this.viewT.tex);
+    }
+    gl.deleteTexture(this.sceneTex);
+    gl.deleteTexture(this.burnTex);
+    gl.deleteVertexArray(this.vao);
+    this.gl = null;
+  }
+}
