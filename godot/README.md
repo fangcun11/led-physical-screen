@@ -41,7 +41,7 @@ Demo 场景（`demo/main.tscn`）右侧是中文控制面板，左侧是 `LedVir
 - 「盖板玻璃反射环境」开关（默认开启「全景贴图」）：开启加载 `demo/assets/studio_env.png` 的 Equirectangular 全景反射（左侧天光窗、右侧柔光箱、冷色灯带）；关闭后回退解析式暗室环境，方便 A/B 对比
 - 底部提供「重置全部参数」「清除烧屏」按钮，并与 Web 版共用完全一致的 43 项字段、范围、步长和默认值
 - 轻点屏幕：暂停 / 恢复动画；长按屏幕：切换自然光（0 ↔ 0.85），开启解析窗光时自动关闭全景贴图避免两层窗光叠加，关闭自然光后恢复全景贴图
-- 中文界面使用 `demo/assets/ui_font.ttf`（Noto Sans CJK SC 子集，约 126 KB），保证 Web 导出无系统字体时也能正常显示中文
+- 中文界面使用 `demo/assets/ui_font.ttf`（Noto Sans CJK SC 子集，约 130 KB，由 `demo/main.gd` 全部文案重新子集化生成），保证 Web 导出无系统字体时也能正常显示中文
 
 盖板玻璃层先由 v2 的方向空间解析环境（反射向量 → 房间方位角/俯仰角：暗室 HDR 柔光箱 + 冷色辅灯带，自然光带透视 2×2 窗格并随圆角曲面弯折）升级到 **v2.1 Equirectangular 全景环境贴图**：沿同一反射向量 `R = reflect(-V, N)` 采样 2:1 全景图，`glassRough` 映射为 `textureLod` 的 mip 层（`rough × 2.4`，0 清晰 / 1 柔化 / 2 更雾），`glassReflect` 控制强度，倒角折射/色散、双面重影、AG 调制与拍屏联动全部保留；没有设置贴图时自动回退到解析式环境，与 Web 端共用同一套 `envUv` / `envMapRadiance` 数学。解析式 / 全景贴图 / 全景+拍屏对比见 [env-map-comparison.png](../docs/env-map-comparison.png)（v2 对比见 [glass-v2-before-after.png](../docs/glass-v2-before-after.png)）：
 
