@@ -1,8 +1,10 @@
 shader_type canvas_item;
 render_mode unshaded;
 
-/* GLASS pass: cover glass transmission, refraction/dispersion, daylight window reflection,
-   Fresnel environment, double-surface ghosting, AG haze, dust/scratches, bevel and tone map. */
+/* GLASS pass: cover glass transmission, curved-edge refraction/dispersion, Fresnel environment,
+   structured daylight window reflection, anisotropic AG haze, double-surface ghosting,
+   dust/scratches/smudge, bevel highlight and tone map. */
+
 uniform sampler2D u_panel : filter_linear, repeat_disable;
 uniform sampler2D u_b3 : filter_linear, repeat_disable;
 uniform sampler2D u_b4 : filter_linear, repeat_disable;
@@ -41,6 +43,15 @@ float fbm2(vec2 p) {
 	return 0.62 * vnoise(p) + 0.38 * vnoise(p * 2.03 + vec2(7.1, 3.7));
 }
 
+/* Fine anisotropic anti-glare micro-surface: slightly brushed grain that stretches
+   reflections sideways instead of acting as isotropic blur. */
+float ag_micro(vec2 p) {
+	float a = vnoise(vec2(p.x * 190.0, p.y * 34.0) + vec2(4.7, 9.1));
+	float b = vnoise(vec2(p.x * 38.0 + 11.3, p.y * 175.0));
+	float c = vnoise(p * 300.0 + vec2(17.9, 2.3));
+	return a * 0.48 + b * 0.32 + c * 0.20 - 0.5;
+}
+
 vec3 tone_map(vec3 x) {
 	float a = 0.58;
 	vec3 y = a + (1.0 - a) * (1.0 - exp(-(max(x, vec3(a)) - vec3(a)) / (1.0 - a)));
@@ -70,53 +81,105 @@ float sd_round_box(vec2 p, vec2 b, float r) {
 	return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
-/* Daylight environment: sky diffusion + upright window reflection with mullions/clouds. */
+vec2 p_to_uv(vec2 pp, float aspect) {
+	vec2 h = vec2(aspect * 0.5, 0.5);
+	pp = clamp(pp, -h, h);
+	return vec2(pp.x / max(aspect, 0.001) + 0.5, 0.5 - pp.y);
+}
+
+/* Daylight environment: broad directional sky sheen + perspective 2x2 window reflection
+   with real panes, dark mullions, frosted sky gradient and bright sun core. */
 vec3 daylight_env(vec2 p, float rough, vec3 tint, vec2 dir, float aspect) {
+	vec2 nrm = vec2(-dir.y, dir.x);
 	float along = dot(p, dir);
-	float sky_fall = 0.36 + 0.64 * smoothstep(-0.55, 0.60, along);
-	float height_fall = 0.82 + 0.18 * smoothstep(-0.55, 0.55, p.y);
-	vec3 col = tint * (0.036 * (1.0 + 0.35 * rough) * sky_fall * height_fall);
+	float across = dot(p, nrm);
+	float sky = 0.26 + 0.74 * smoothstep(-0.48, 0.50, along);
+	vec3 col = tint * sky * (0.020 + 0.018 * rough);
 
-	vec2 center = dir * 0.185;
+	float micro = ag_micro(p);
+	/* Floor-to-ceiling soft sheen perpendicular to incoming daylight. */
+	float sw = 0.028 + 0.085 * rough;
+	float sl = (across - 0.045 + 0.035 * dir.x) / sw;
+	float streak = exp(-sl * sl);
+	streak *= 0.35 + 0.65 * smoothstep(-0.50, 0.30, along + 0.12);
+	streak *= 0.88 + 0.26 * (0.55 + 0.45 * rough) * (micro + 0.5);
+	col += tint * streak * (0.18 + 0.15 * rough);
+
+	/* Main reflected window: perspective-tapered upright frame with 2x2 panes. */
+	vec2 center = vec2(dir.x * 0.105, dir.y * 0.115);
 	vec2 q = p - center;
-	vec2 half_size = vec2(0.125, 0.200);
-	float soft = 0.006 + 0.022 * rough;
-	float d = sd_round_box(q, half_size, 0.012);
+	float roll = 0.050 + 0.018 * dir.x;
+	float cr = cos(roll);
+	float sr = sin(roll);
+	q = vec2(cr * q.x - sr * q.y, sr * q.x + cr * q.y);
+	q.x /= max(1.0 + q.y * 0.50, 0.62);
+	vec2 hs = vec2(0.102, 0.180);
+	float soft = 0.0022 + 0.0060 * rough;
+	float d = sd_round_box(q, hs, 0.010);
 	float in_win = 1.0 - smoothstep(-soft, soft, d);
-	float halo = 1.0 - smoothstep(0.0, soft * 2.5 + 0.025, max(d, 0.0));
+	float halo = 1.0 - smoothstep(0.0, 0.060 + 0.085 * rough, max(d, 0.0));
 
-	float sky_up = 0.86 + 0.14 * smoothstep(-0.35, 0.45, p.y);
-	float cloud = 0.88 + 0.24 * fbm2(vec2(p.x / aspect * 2.6 + 5.2, p.y * 2.4 + 1.3));
-	float bar_w = 0.005 + 0.008 * rough;
-	float bar = max(
-		1.0 - smoothstep(bar_w * 0.50, bar_w, abs(q.x - 0.006)),
-		1.0 - smoothstep(bar_w * 0.50, bar_w, abs(q.y - 0.026))
-	);
-	float pane = max(sky_up * cloud * (1.0 - 0.62 * bar), 0.0);
-	float core = exp(-(q.x * q.x / 0.030 + q.y * q.y / 0.075));
+	float frame_w = 0.0052 + 0.0018 * rough;
+	float fb = abs(d);
+	float frame = 1.0 - smoothstep(frame_w * 0.55, frame_w, fb);
+	float bar_w = 0.0042 + 0.0024 * rough;
+	float vbar = 1.0 - smoothstep(bar_w * 0.50, bar_w, abs(q.x + 0.003));
+	float hbar = 1.0 - smoothstep(bar_w * 0.50, bar_w, abs(q.y - 0.035));
+	frame = max(frame, in_win * max(vbar, hbar));
 
-	col += tint * in_win * (pane * 5.60 + core * 0.90);
-	col += tint * halo * halo * 0.12;
+	float sky_up = 0.48 + 0.68 * smoothstep(-0.19, 0.19, q.y);
+	float cloud = 0.78 + 0.44 * fbm2(vec2((q.x + 0.25) * 8.0 + 2.1, q.y * 5.5 + 4.3));
+	float frost = 1.0 + (0.12 + 0.14 * rough) * micro;
+	float pane = max(sky_up * cloud * frost, 0.0);
+
+	vec2 sun_q = q - vec2(dir.x * 0.040, 0.082);
+	float sun = exp(-(sun_q.x * sun_q.x / 0.0035 + sun_q.y * sun_q.y / 0.0060));
+
+	float epos = (fb - frame_w) / (0.0014 + 0.0022 * rough);
+	float edge_hi = exp(-epos * epos) * in_win;
+	float rough_soft = smoothstep(0.0, 1.4, rough);
+
+	/* HDR reflected sky radiance: stays above 1.0 so tone map keeps crisp highlights. */
+	col += tint * in_win * pane * 4.2 * (1.0 - 0.90 * frame);
+	col += tint * in_win * sun * 4.6 * (1.0 - 0.50 * rough_soft) * (1.0 - 0.75 * frame);
+	col += tint * in_win * edge_hi * 0.62 * (1.0 - 0.55 * rough_soft);
+	col += tint * halo * halo * (0.18 + 0.07 * rough);
 	return max(col, vec3(0.0));
 }
 
-/* Procedural dark-room environment reflection. */
+/* Procedural dark-room environment: cool ceiling pool + HDR softbox strip reflection
+   with rough-controlled anisotropic core/halo + thin secondary cyan strip. */
 vec3 env_radiance(vec2 p, float rough) {
-	float w = 0.024 + 0.092 * rough;
-	vec3 env = mix(vec3(0.004, 0.005, 0.007), vec3(0.017, 0.021, 0.030), smoothstep(-0.55, 0.55, p.y));
-	vec2 wq = (p - vec2(0.09, 0.08)) * vec2(1.0, 0.78);
-	env += vec3(0.012, 0.015, 0.022) * exp(-dot(wq, wq) / 0.20);
+	float r = clamp(rough, 0.0, 2.5);
+	float micro = ag_micro(p);
+	vec3 env = mix(vec3(0.006, 0.008, 0.013), vec3(0.020, 0.026, 0.040), smoothstep(-0.50, 0.50, p.y));
+	float top = (p.x - 0.02) / 0.36;
+	env += vec3(0.035, 0.046, 0.074) * exp(-top * top) * smoothstep(-0.10, 0.55, p.y);
 
-	float d1 = abs(2.0 * p.x + 0.55 * p.y + 0.1125);
-	float b1 = 1.0 - smoothstep(w * 0.35, w * 2.65, d1);
-	env += vec3(0.62, 0.75, 1.00) * b1 * 0.22;
-	float c1 = 1.0 - smoothstep(0.0, w * 0.72, d1);
-	env += vec3(0.46, 0.56, 0.78) * c1 * max(0.14 - 0.04 * rough, 0.0);
+	vec2 n1 = normalize(vec2(2.0, 0.55));
+	vec2 n2 = normalize(vec2(-0.55, 2.0));
+	float a1 = dot(p, n1);
+	float l1 = dot(p, n2);
+	float w_core = 0.015 + 0.044 * r;
+	float w_halo = 0.045 + 0.110 * r;
+	float c1 = (a1 + 0.070 + 0.030 * r) / w_core;
+	float h1 = (a1 + 0.074) / w_halo;
+	float l1s = l1 - 0.055;
+	float ext = 0.55 + 0.45 * exp(-(l1s * l1s) / 0.32);
+	float streak_mod = 0.86 + 0.30 * (micro + 0.5) * (0.45 + 0.55 * r);
+	float core = exp(-c1 * c1) * ext * streak_mod;
+	float halo = exp(-h1 * h1) * ext;
+	float energy = 1.0 / (0.72 + 0.28 * r);
+	env += vec3(0.68, 0.80, 1.00) * core * 1.15 * energy;
+	env += vec3(0.28, 0.37, 0.54) * halo * 0.08 * energy;
 
-	float d2 = abs(2.0 * p.x + 0.55 * p.y + 0.275);
-	float b2 = 1.0 - smoothstep(w * 0.18, w * 1.05, d2);
-	env += vec3(0.30, 0.40, 0.60) * b2 * 0.10;
-	env += vec3(0.020, 0.025, 0.035) * smoothstep(0.08, 0.50, -p.y) * (1.0 - 0.25 * rough);
+	float a2 = dot(p, normalize(vec2(1.20, 1.55)));
+	float c2 = (a2 + 0.155) / (0.010 + 0.032 * r);
+	float core2 = exp(-c2 * c2);
+	core2 *= 0.45 + 0.55 * smoothstep(-0.52, 0.10, p.y);
+	env += vec3(0.30, 0.55, 0.78) * core2 * 0.09 * energy;
+
+	env += vec3(0.016, 0.020, 0.030) * smoothstep(0.05, 0.50, -p.y);
 	return max(env, vec3(0.0));
 }
 
@@ -166,10 +229,10 @@ void fragment() {
 	vec2 uv = UV;
 	float aspect = u_phys.x / max(u_phys.y, 1.0);
 	vec2 p = vec2((uv.x - 0.5) * aspect, 0.5 - uv.y);
-	vec2 tilt = clamp(vec2((uv.x - 0.5) * 2.0, (0.5 - uv.y) * 2.0), vec2(-1.0), vec2(1.0));
-	vec2 cell_uv = vec2(1.0 / u_grid.x, 1.0 / u_grid.y);
-	float cell_px = max(1.0, u_phys.x / u_grid.x);
-	float px_scale = 1.0 / max(cell_px * u_grid.y, 1.0);
+	vec2 half_p = vec2(aspect * 0.5, 0.5);
+	vec2 tilt = clamp(vec2(p.x / max(half_p.x, 0.001), p.y / max(half_p.y, 0.001)), vec2(-1.0), vec2(1.0));
+	vec2 cell_p = vec2(aspect / u_grid.x, 1.0 / u_grid.y);
+	float px_scale = 1.0 / max((u_phys.x / u_grid.x) * u_grid.y, 1.0);
 
 	float glass_k = clamp(u_glass, 0.0, 2.0);
 	float thick = clamp(u_glass_thickness, 0.0, 3.0);
@@ -183,40 +246,53 @@ void fragment() {
 	float day_rad = radians(u_daylight_angle);
 	vec2 day_dir = vec2(cos(day_rad), sin(day_rad));
 
-	vec3 V = normalize(vec3(-tilt.x * 0.78, -tilt.y * 0.78, 1.0));
-	float cos_t = max(V.z, 0.35);
-	float fresnel = 0.04 + 0.96 * pow(1.0 - cos_t, 5.0);
-	vec2 ang = uv - vec2(0.5);
-	float a2 = dot(ang, ang);
-
 	float thick_glass = thick * glass_k;
-	vec2 par_uv = -tilt * cell_uv * (0.45 * thick_glass);
+
+	/* Rounded cover-glass view vector: stronger tilt at perimeter -> Fresnel rim. */
+	float edge_rim = smoothstep(0.74, 1.0, max(abs(tilt.x), abs(tilt.y)));
+	float curve_k = edge_rim * edge_rim;
+	vec3 V = normalize(vec3(-tilt.x * (0.56 + 1.95 * curve_k), -tilt.y * (0.56 + 1.95 * curve_k), 1.0));
+	float cos_t = max(V.z, 0.22);
+	float fresnel = 0.04 + 0.96 * pow(1.0 - cos_t, 5.0);
+	float path_cos = max(V.z, 0.32);
+	float a2 = 0.25 * dot(tilt, tilt);
+
+	/* Perimeter bevel and inward refraction bend in LED-cell units. */
+	vec2 edge_dist = half_p - abs(p);
+	vec2 dist_cells = edge_dist / max(cell_p, vec2(0.00001));
+	float edge_min = min(dist_cells.x, dist_cells.y);
+	float bevel_w = 1.35 + 1.10 * thick;
+	float bevel = 1.0 - smoothstep(0.0, bevel_w, edge_min);
+	float wx = 1.0 - smoothstep(0.0, bevel_w * 1.7, dist_cells.x);
+	float wy = 1.0 - smoothstep(0.0, bevel_w * 1.7, dist_cells.y);
+	vec2 inward = vec2(-(p.x >= 0.0 ? 1.0 : -1.0) * wx * wx, -(p.y >= 0.0 ? 1.0 : -1.0) * wy * wy);
+	vec2 bend_cells = inward * (1.00 + 0.55 * thick_glass);
+	vec2 bend_p = bend_cells * cell_p;
+
+	/* Bevel chromatic dispersion + parallax in RGB */
+	vec2 par_p = -tilt * cell_p * (0.45 * thick_glass);
 	float disp = min(0.18, 0.055 * thick_glass);
-	vec2 par_disp = par_uv * disp;
-	vec2 uv_r = clamp(uv + par_disp, vec2(0.0), vec2(1.0));
-	vec2 uv_g = uv;
-	vec2 uv_b = clamp(uv - par_disp, vec2(0.0), vec2(1.0));
+	float edge_disp = min(0.30, 0.10 + 0.05 * thick_glass);
+	vec2 bend_r = bend_p * (1.0 + edge_disp);
+	vec2 bend_b = bend_p * (1.0 - edge_disp);
 	vec3 panel_lin = vec3(
-		texture(u_panel, uv_r).r,
-		texture(u_panel, uv_g).g,
-		texture(u_panel, uv_b).b
+		texture(u_panel, p_to_uv(p + bend_r + par_p * (1.0 + disp * 1.8), aspect)).r,
+		texture(u_panel, p_to_uv(p + bend_p + par_p, aspect)).g,
+		texture(u_panel, p_to_uv(p + bend_b + par_p * (1.0 - disp * 1.8), aspect)).b
 	) * u_hdr_scale;
 
-	vec3 total = panel_lin;
-	if (glass_k > 0.0005) {
-		vec2 gp = uv * u_grid;
-		vec2 edge_dist = min(gp, u_grid - gp);
-		float edge_min = min(edge_dist.x, edge_dist.y);
-		float bevel = 1.0 - smoothstep(0.0, 1.25 + 0.55 * thick, edge_min);
-		float edge_coord = (edge_min - (0.55 + 0.22 * thick)) / 0.26;
-		float edge_line = exp(-edge_coord * edge_coord);
-		panel_lin *= 1.0 - 0.20 * bevel * min(glass_k, 1.5);
-
-		float optical_path = thick * (1.0 + 2.4 * bevel) / cos_t;
+	if (glass_k <= 0.0005) {
+		vec3 off_mapped = tone_map(max(panel_lin, vec3(0.0)) * u_exposure);
+		COLOR = vec4(pow(clamp(off_mapped, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2)), 1.0);
+	} else {
+		/* Edge compression / darkening + Beer-Lambert absorption. */
+		panel_lin *= 1.0 - (0.15 + 0.06 * thick) * bevel * min(glass_k, 1.5);
+		float optical_path = thick * (1.0 + 2.4 * bevel) / path_cos;
 		vec3 absorb = vec3(0.052, 0.010, 0.030);
 		vec3 trans_tint = exp(-absorb * optical_path * glass_k * 0.86);
-		panel_lin *= trans_tint * (1.0 - 0.22 * fresnel * glass_k);
+		panel_lin *= trans_tint * (1.0 - 0.20 * fresnel * glass_k);
 
+		/* Surface contamination: dust, fine scratches, oily smudge. */
 		float dust = 0.0;
 		float scratch = 0.0;
 		float smudge = 0.0;
@@ -229,64 +305,87 @@ void fragment() {
 			);
 			smudge = smudge_mask(p);
 		}
-		float occl = clamp((dust * 0.55 + scratch * 0.34 + smudge * 0.08) * dirt_k, 0.0, 0.72);
+		float edge_dust = 1.15 - 0.30 * smoothstep(0.06, 0.42, edge_min);
+		dust *= edge_dust;
+		float occl = clamp((dust * 0.42 + scratch * 0.24 + smudge * 0.05) * dirt_k, 0.0, 0.70);
 		panel_lin *= 1.0 - occl;
 
+		/* Front sharp environment + blurred, offset back surface reflection. */
 		vec2 env_p = p + tilt * (0.008 * thick_glass);
 		vec3 env_front = env_radiance(env_p, rough) + daylight_env(env_p, rough, day_tint, day_dir, aspect) * day_k;
-		vec2 cell_p = vec2(aspect / u_grid.x, 1.0 / u_grid.y);
 		vec2 back_off = vec2(1.25, 0.72) * cell_p * thick * (0.55 + 0.45 * glass_k);
 		vec2 env_bp = env_p + back_off + tilt * (0.009 * thick_glass);
 		vec2 eb1 = env_bp + vec2(0.006, 0.003) * rough;
 		vec2 eb2 = env_bp - vec2(0.006, 0.003) * rough;
 		vec3 env_back = 0.5 * (
-			env_radiance(eb1, rough + 0.35) + daylight_env(eb1, rough + 0.35, day_tint, day_dir, aspect) * day_k
-			+ env_radiance(eb2, rough + 0.35) + daylight_env(eb2, rough + 0.35, day_tint, day_dir, aspect) * day_k
+			env_radiance(eb1, rough + 0.35) + daylight_env(eb1, rough + 0.35, day_tint, day_dir, aspect) * day_k +
+			env_radiance(eb2, rough + 0.35) + daylight_env(eb2, rough + 0.35, day_tint, day_dir, aspect) * day_k
 		);
 		vec3 env_col = env_front + 0.46 * env_back * vec3(0.93, 0.97, 1.02);
+
+		/* Anisotropic AG micro-modulation of the reflection lobe. */
+		float micro = ag_micro(p);
+		env_col *= 1.0 + (0.10 + 0.14 * rough) * micro;
+
 		float refl_gain = reflect_k * glass_k * fresnel * (1.0 + 0.55 * cam_k);
-		refl_gain *= 1.0 + (dust * 0.85 + scratch * 1.25 + smudge * 0.48) * dirt_k;
+		refl_gain *= 1.0 + (dust * 1.05 + scratch * 1.45 + smudge * 0.85) * dirt_k;
 		vec3 refl_col = env_col * refl_gain;
 
-		vec3 dirt_scatter = vec3(0.50, 0.58, 0.72) * (dust * 0.014 + scratch * 0.010) * dirt_k;
-		dirt_scatter += day_tint * day_k * (dust * 0.060 + scratch * 0.045 + smudge * 0.028) * dirt_k
+		vec3 dirt_scatter = vec3(0.50, 0.58, 0.72) * (dust * 0.010 + scratch * 0.007) * dirt_k;
+		dirt_scatter += day_tint * day_k * (dust * 0.045 + scratch * 0.035 + smudge * 0.030) * dirt_k
 			* (1.0 + 0.25 * reflect_k);
 
-		vec3 veil_lin = day_tint * day_k * (0.004 + 0.007 * rough)
+		/* Daylight veiling glare: restrained so panel contrast survives. */
+		vec3 veil_lin = day_tint * day_k * (0.0018 + 0.0036 * rough)
 			* (1.0 + 0.35 * smudge * dirt_k) * (1.0 + 0.15 * cam_k);
 
+		/* Double-surface ghost with thickness-driven offset and dispersion. */
 		float ghost_geom = min(thick, 2.5) * (1.12 - 0.12 * rough);
 		float ghost_amt = 0.052 * glass_k * clamp(ghost_geom, 0.0, 3.0);
-		vec2 ghost_vec = vec2(0.90, 0.48) * cell_uv * thick + tilt * cell_uv * vec2(0.28, 0.11) * thick;
+		vec2 ghost_vec = vec2(0.90, 0.48) * cell_p * thick + tilt * cell_p * vec2(0.28, 0.11) * thick;
 		vec3 ghost_lin = vec3(0.0);
 		if (ghost_amt > 0.0001) {
 			ghost_lin = vec3(
-				texture(u_panel, clamp(uv + ghost_vec * 1.03, vec2(0.0), vec2(1.0))).r,
-				texture(u_panel, clamp(uv + ghost_vec, vec2(0.0), vec2(1.0))).g,
-				texture(u_panel, clamp(uv + ghost_vec * 0.97, vec2(0.0), vec2(1.0))).b
+				texture(u_panel, p_to_uv(p + ghost_vec * 1.03, aspect)).r,
+				texture(u_panel, p_to_uv(p + ghost_vec, aspect)).g,
+				texture(u_panel, p_to_uv(p + ghost_vec * 0.97, aspect)).b
 			) * u_hdr_scale * ghost_amt;
 		}
 
+		/* AG haze: B3/B4 bloom scatter + micro-jitter, scales with roughness. */
 		vec3 haze_lin = vec3(0.0);
 		float rough_gain = pow(max(rough, 0.0), 0.85);
 		if (rough_gain > 0.0001) {
-			vec2 n_coord = uv * u_grid * 0.55;
+			vec2 n_coord = p * vec2(u_grid.x / aspect, u_grid.y) * 0.55;
 			vec2 jit = (vec2(vnoise(n_coord + vec2(3.1, 3.1)), vnoise(n_coord + vec2(27.7, 27.7))) - vec2(0.5))
-				* cell_uv * (0.9 * rough);
-			vec2 huv = clamp(uv + jit, vec2(0.0), vec2(1.0));
+				* cell_p * (0.9 * rough);
+			vec2 huv = p_to_uv(p + jit, aspect);
 			vec3 haze_led = (texture(u_b3, huv).rgb * 0.45 + texture(u_b4, huv).rgb * 0.55) * u_hdr_scale;
-			float haze_amt = 0.055 * glass_k * rough_gain * (1.0 + 0.8 * a2);
+			float haze_amt = 0.050 * glass_k * rough_gain * (1.0 + 0.8 * a2);
 			haze_amt *= 1.0 + 0.32 * smudge * dirt_k;
 			haze_lin = max(led_to_srgb(haze_led), vec3(0.0)) * haze_amt;
 		}
 
-		vec3 edge_glow = vec3(0.12, 0.15, 0.21) * edge_line * thick * min(glass_k, 1.5)
-			* (0.35 + 0.35 * reflect_k);
-		edge_glow += day_tint * edge_line * thick * day_k * (0.045 + 0.075 * reflect_k);
+		/* Bevel highlight: sharp inner line + directional daylight edge + rim pool. */
+		float line_pos = (edge_min - (0.72 + 0.32 * thick)) / (0.36 + 0.12 * thick);
+		float edge_line = exp(-line_pos * line_pos);
+		vec2 edge_n = normalize(vec2(
+			(p.x >= 0.0 ? 1.0 : -1.0) * wx * wx,
+			(p.y >= 0.0 ? 1.0 : -1.0) * wy * wy
+		) + vec2(0.0001, 0.0001));
+		float edge_facing = clamp(dot(edge_n, day_dir) * 0.5 + 0.5, 0.0, 1.0);
+		float edge_dark_bias = 0.35 + 0.65 * clamp(dot(edge_n, normalize(vec2(-0.55, 0.83))) * 0.5 + 0.5, 0.0, 1.0);
+		float edge_spec = edge_line * thick * min(glass_k, 1.6);
+		vec3 edge_glow = env_front * edge_spec * (0.17 + 0.26 * reflect_k) * edge_dark_bias;
+		edge_glow += vec3(0.30, 0.42, 0.62) * edge_spec * (0.05 + 0.07 * rough) * edge_dark_bias;
+		edge_glow += day_tint * edge_spec * day_k * edge_facing * (0.40 + 0.35 * reflect_k);
 
-		total = panel_lin + ghost_lin + haze_lin + refl_col + dirt_scatter + edge_glow + veil_lin;
+		float rim_band = smoothstep(bevel_w * 1.8, 0.0, edge_min) * edge_rim;
+		vec3 rim_glow = env_col * rim_band * fresnel * 0.12 * reflect_k * glass_k;
+
+		vec3 total = panel_lin + ghost_lin + haze_lin + refl_col + dirt_scatter + edge_glow + veil_lin + rim_glow;
+
+		vec3 mapped = tone_map(max(total, vec3(0.0)) * u_exposure);
+		COLOR = vec4(pow(clamp(mapped, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2)), 1.0);
 	}
-
-	vec3 mapped = tone_map(max(total, vec3(0.0)) * u_exposure);
-	COLOR = vec4(pow(clamp(mapped, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2)), 1.0);
 }

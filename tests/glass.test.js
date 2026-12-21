@@ -102,14 +102,16 @@ describe('glass pass shader contract', () => {
       'fresnel = 0.04 + 0.96 * pow(1.0 - cosT, 5.0)',
       'envRadiance(envP, rough)',
       'transTint = exp(-absorb * opticalPath',
-      'ghostVec = vec2(0.90, 0.48) * cellUv * thick',
+      'ghostVec = vec2(0.90, 0.48) * cellP * thick',
       'texture(uB3',
       'texture(uB4',
       'dustMask(p, pxScale)',
       'scratchLayer(p, 21.0, pxScale',
       'smudgeMask(p)',
       'edgeLine',
-      'toneMap(max(total, 0.0) * uExposure)',
+      'agMicro(p)',
+      'bendR + parP * (1.0 + disp * 1.8)',
+      'toneMap(max(total, vec3(0.0)) * uExposure)',
     ]) {
       expect(GLASS_FRAG, term).toContain(term);
     }
@@ -125,12 +127,14 @@ describe('glass pass shader contract', () => {
       'float sdRoundBox(vec2 p, vec2 b, float r)',
       'daylightEnv(envP, rough, dayTint, dayDir, aspect) * dayK',
       'daylightEnv(eb1, rough + 0.35, dayTint, dayDir, aspect) * dayK',
-      'col += tint * inWin * (pane * 5.60 + core * 0.90);',
-      '1.0 - 0.62 * bar',
+      'vec2 hs = vec2(0.102, 0.180);',
+      '1.0 - smoothstep(barW * 0.50, barW, abs(q.x + 0.003))',
+      'col += tint * inWin * pane * 4.2 * (1.0 - 0.90 * frame);',
+      'col += tint * inWin * sun * 4.6',
       'dirtScatter += dayTint * dayK',
       'vec3 veilLin = dayTint * dayK',
-      'edgeGlow += dayTint * edgeLine * thick * dayK',
-      'reflCol + dirtScatter + edgeGlow + veilLin',
+      'edgeGlow += dayTint * edgeSpec * dayK',
+      'reflCol + dirtScatter + edgeGlow + veilLin + rimGlow',
       'float dayK = dayAmt * glassK;',
     ]) {
       expect(GLASS_FRAG, term).toContain(term);
@@ -141,12 +145,13 @@ describe('glass pass shader contract', () => {
     expect(GLASS_FRAG).toContain('smoothstep(4500.0, 5600.0, kelvin)');
   });
 
-  it('applies cover-glass parallax analytically in PRESENT to avoid high-resolution moire stripes', () => {
+  it('applies cover-glass parallax analytically in PRESENT and only residual dispersion + edge bend in GLASS', () => {
     expect(PRESENT_FRAG).toContain('uniform float uParallax;');
     expect(PRESENT_FRAG).toContain('vec2 gp0 = gpBase - screenTilt * uParallax;');
     expect(PRESENT_FRAG).not.toContain('uGlassThickness');
-    expect(GLASS_FRAG).toContain('vec2 uvG = uv;');
-    expect(GLASS_FRAG).toContain('vec2 parDisp = parUv * disp;');
+    expect(GLASS_FRAG).toContain('vec2 parP = -tilt * cellP * (0.45 * thickGlass);');
+    expect(GLASS_FRAG).toContain('texture(uPanel, pToUv(p + bendP + parP, aspect)).g');
+    expect(GLASS_FRAG).toContain('bendB + parP * (1.0 - disp * 1.8)');
     expect(GLASS_FRAG).not.toContain('uv + parUv * (1.0 + disp)');
   });
 

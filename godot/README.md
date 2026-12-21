@@ -42,7 +42,7 @@ Demo 场景（`demo/main.tscn`）右侧是中文控制面板，左侧是 `LedVir
 - 轻点屏幕：暂停 / 恢复动画；长按屏幕：切换自然光（0 ↔ 0.85）
 - 中文界面使用 `demo/assets/ui_font.ttf`（Noto Sans CJK SC 子集，约 126 KB），保证 Web 导出无系统字体时也能正常显示中文
 
-自然光下的盖板窗面反射效果：
+自然光下的盖板窗面反射效果（暗室 / 自然光 / 拍屏改前改后对比见 [glass-before-after.png](../docs/glass-before-after.png)）：
 
 ![Godot daylight preview](../docs/godot-daylight.png)
 
@@ -132,9 +132,9 @@ PanelViewport (输出尺寸, RGBA16F)  ← PRESENT
    │  4 级 Bloom（0.24/0.17/0.10/0.055）、LED→sRGB 色域转换
    ▼
 GlassViewport (输出尺寸)  ← GLASS
-   │  盖板透射/色散、Beer-Lambert 吸收、倒角、灰尘/划痕/指纹、
-   │  菲涅尔环境反射 + 自然光窗面反射（色温/方向）、双面重影、
-   │  AG 雾度（B3/B4 → LED2SRGB）、曝光与 tone map
+   │  圆角盖板 Fresnel 反射 + 倒角折射/色散/高光、Beer-Lambert 吸收、
+   │  HDR 暗室柔光灯带 + 透视 2×2 窗格自然光反射（色温/方向）、双面重影、
+   │  灰尘/划痕/指纹、AG 雾度（B3/B4 → LED2SRGB）、曝光与 tone map
    ▼
 Display（TextureRect；camera 开启时挂 CAM ShaderMaterial）
       CAM：手持微抖/果冻、桶形畸变+色差、对焦呼吸/柔化/锐化、
@@ -157,8 +157,8 @@ Display（TextureRect；camera 开启时挂 CAM ShaderMaterial）
 | 光学/结构 | `tolerance=1`、`seam=1`、`bloom=1`、`viewAngle=1`、`ghosting=1`、`mura=1`、`assembly=1`、`lowDrive=1` | 已实现（逐灯/模组公差、拼缝、4 级 Bloom、视角、EMIT 邻格串扰、Mura、装配误差、低电流漂移） |
 | 驱动/灰度 | `driverIC=1`、`pwmBits=11`、`pwmMode=0`（PWM / BCM / 打散）、`dimMode=1`、`brightness=1`、`agingHours=0` | 已实现（驱动 IC 非理想性、PWM/BCM/打散、电流/PWM/混合调光、老化衰减） |
 | 动态/时序 | `thermal=1`、`heatTau=5.5`、`irDrop=1`、`ripple=1`、`responseMs=30`、`scanHz=24`、`driverDelay=1`、`burnIn=0`、`hotAge=0` | 已实现（模组热场 RC+扩散+散热、热点动态老化、IR 压降/纹波、灯珠响应拖尾、行扫描揭露+斜切、烧屏累积与显示） |
-| 盖板玻璃 | `glass=1`、`glassThickness=1`、`glassRough=1`、`glassReflect=1`、`glassDirt=0.4` | 已实现（折射视差/色散、Beer-Lambert 吸收、菲涅尔环境反射、双面重影、AG 雾度、灰尘/划痕/油污、倒角） |
-| 自然光 | `daylight=0`、`daylightTemp=5600`、`daylightAngle=135` | 已实现（天空漫射、窗面/窗棂反射、色温、面纱眩光与对比度下降、玻璃边缘散射） |
+| 盖板玻璃 | `glass=1`、`glassThickness=1`、`glassRough=1`、`glassReflect=1`、`glassDirt=0.4` | 已实现（倒角折射/色散、圆角曲面 Fresnel、HDR 柔光灯带、双面重影、各向异性 AG 雾面、灰尘/划痕/油污、定向倒角高光） |
+| 自然光 | `daylight=0`、`daylightTemp=5600`、`daylightAngle=135` | 已实现（天空柔光带、透视 2×2 窗格/窗棂反射、太阳高光、色温与方向、对比度保留、玻璃边缘散射） |
 | 拍屏 | `camera=0`、`cameraStrength=1`、`pwmFreq=360`、`isp=1` | 已实现（完整 CAM Pass + AE/AWB + 自调光占空比条带 + 电源纹波水波） |
 
 ## API 速查
