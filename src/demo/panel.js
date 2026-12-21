@@ -49,6 +49,9 @@ export const HW_FIELDS = [
   { k: 'glassRough', tab: 'optics', label: 'AG 表面粗糙度', min: 0, max: 2, step: 0.1, unit: '×' },
   { k: 'glassReflect', tab: 'optics', label: '玻璃环境反射', min: 0, max: 2, step: 0.1, unit: '×' },
   { k: 'glassDirt', tab: 'optics', label: '玻璃灰尘 / 划痕 / 指纹', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'daylight', tab: 'optics', label: '自然光强度', min: 0, max: 2, step: 0.1, unit: '×' },
+  { k: 'daylightTemp', tab: 'optics', label: '自然光色温', min: 2500, max: 9000, step: 100, unit: 'K' },
+  { k: 'daylightAngle', tab: 'optics', label: '自然光方向', min: 0, max: 360, step: 5, unit: '°' },
   { k: 'agingHours', tab: 'optics', label: '老化时长', min: 0, max: 30000, step: 500, unit: 'h' },
   { k: 'camera', tab: 'optics', label: '拍屏模式', kind: 'toggle' },
   { k: 'cameraStrength', tab: 'optics', label: '拍屏效果强度', min: 0, max: 2, step: 0.1, unit: '×' },
@@ -85,6 +88,8 @@ export function formatHardwareValue(f, v) {
     case 's': return Number(v).toFixed(1) + ' s';
     case 'ms': return Math.round(v) + ' ms';
     case 'h': return Math.round(v) + ' h';
+    case 'K': return Math.round(v) + ' K';
+    case '°': return Math.round(v) + '°';
     case '%': return Math.round(v * 100) + '%';
     default: return Number(v).toFixed(1) + '×';
   }

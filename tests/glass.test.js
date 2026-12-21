@@ -17,6 +17,20 @@ describe('cover glass hardware parameters', () => {
     expect(DEFAULT_HARDWARE.glassDirt).toBe(0.4);
   });
 
+  it('adds natural daylight controls that stay off by default', () => {
+    expect(DEFAULT_HARDWARE.daylight).toBe(0);
+    expect(DEFAULT_HARDWARE.daylightTemp).toBe(5600);
+    expect(DEFAULT_HARDWARE.daylightAngle).toBe(135);
+    expect(HARDWARE_SPEC.daylight).toEqual([0, 2, 0]);
+    expect(HARDWARE_SPEC.daylightTemp).toEqual([2500, 9000, 0]);
+    expect(HARDWARE_SPEC.daylightAngle).toEqual([0, 360, 0]);
+    expect(HARDWARE_QUERY_ALIASES).toMatchObject({
+      daylight: 'daylight',
+      daytemp: 'daylightTemp',
+      dayangle: 'daylightAngle',
+    });
+  });
+
   it('registers ranges and short URL aliases for every glass sub-parameter', () => {
     expect(HARDWARE_SPEC.glassThickness).toEqual([0, 3, 0]);
     expect(HARDWARE_SPEC.glassRough).toEqual([0, 2, 0]);
@@ -52,6 +66,25 @@ describe('cover glass hardware parameters', () => {
     expect(hw.glassReflect).toBe(0);
     expect(hw.glassDirt).toBe(1.25);
   });
+
+  it('clamps natural daylight intensity, color temperature and direction through patches and URL aliases', () => {
+    const hw = { ...DEFAULT_HARDWARE };
+    applyHardwarePatch(hw, { daylight: 9, daylightTemp: 1000, daylightAngle: -40 });
+    expect(hw.daylight).toBe(2);
+    expect(hw.daylightTemp).toBe(2500);
+    expect(hw.daylightAngle).toBe(0);
+    applyHardwarePatch(hw, { daylight: -1, daylightTemp: 12000, daylightAngle: 999 });
+    expect(hw.daylight).toBe(0);
+    expect(hw.daylightTemp).toBe(9000);
+    expect(hw.daylightAngle).toBe(360);
+
+    const parsed = parseHardwareQuery('?daylight=1.4&daytemp=4200&dayangle=270');
+    expect(parsed.patch).toEqual({ daylight: 1.4, daylightTemp: 4200, daylightAngle: 270 });
+    applyHardwarePatch(hw, parsed.patch);
+    expect(hw.daylight).toBe(1.4);
+    expect(hw.daylightTemp).toBe(4200);
+    expect(hw.daylightAngle).toBe(270);
+  });
 });
 
 describe('glass pass shader contract', () => {
@@ -80,6 +113,28 @@ describe('glass pass shader contract', () => {
     ]) {
       expect(GLASS_FRAG, term).toContain(term);
     }
+  });
+
+  it('GLASS models natural daylight reflection, contrast washout and dirt/edge lighting', () => {
+    for (const term of [
+      'uniform float uDaylight;',
+      'uniform float uDaylightTemp;',
+      'uniform float uDaylightAngle;',
+      'vec3 daylightTint(float kelvin)',
+      'vec3 daylightEnv(vec2 p, float rough, vec3 tint, vec2 dir)',
+      'daylightEnv(envP, rough, dayTint, dayDir) * dayK',
+      'daylightEnv(eb1, rough + 0.35, dayTint, dayDir) * dayK',
+      'dirtScatter += dayTint * dayK',
+      'vec3 veilLin = dayTint * dayK',
+      'edgeGlow += dayTint * edgeLine * thick * dayK',
+      'reflCol + dirtScatter + edgeGlow + veilLin',
+      'float dayK = dayAmt * glassK;',
+    ]) {
+      expect(GLASS_FRAG, term).toContain(term);
+    }
+    expect(GLASS_FRAG).toContain('vec2 dayDir = vec2(cos(dayRad), sin(dayRad));');
+    expect(GLASS_FRAG).toContain('vec3(1.00, 0.76, 0.55)');
+    expect(GLASS_FRAG).toContain('vec3(0.84, 0.93, 1.00)');
   });
 
   it('applies cover-glass parallax analytically in PRESENT to avoid high-resolution moire stripes', () => {

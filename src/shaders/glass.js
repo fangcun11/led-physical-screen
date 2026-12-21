@@ -12,6 +12,9 @@ uniform float uGlassThickness;
 uniform float uGlassRough;
 uniform float uGlassReflect;
 uniform float uGlassDirt;
+uniform float uDaylight;
+uniform float uDaylightTemp;
+uniform float uDaylightAngle;
 uniform float uCam;
 out vec4 outColor;
 
@@ -44,6 +47,44 @@ vec3 toneMap(vec3 x){
   const float a = 0.58;
   vec3 y = a + (1.0 - a) * (1.0 - exp(-(max(x, vec3(a)) - a) / (1.0 - a)));
   return mix(x, y, step(vec3(a), x));
+}
+
+/* 自然光色温 → 归一化线性 RGB（按亮度归一，强度由 uDaylight 单独控制） */
+vec3 daylightTint(float kelvin){
+  float t = clamp((kelvin - 2500.0) / 6500.0, 0.0, 1.0);
+  vec3 c = mix(vec3(1.00, 0.76, 0.55), vec3(1.00, 0.97, 0.93), smoothstep(0.0, 0.48, t));
+  c = mix(c, vec3(0.96, 0.985, 1.00), smoothstep(0.48, 0.62, t));
+  c = mix(c, vec3(0.84, 0.93, 1.00), smoothstep(0.62, 1.0, t));
+  float lum = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.001);
+  return c / lum;
+}
+
+/* 自然光环境：天空/窗口漫射渐变 + 沿光源方向的柔和窗光斑。
+   p 是以屏幕高度为 1 的居中物理坐标；rough 越高，AG 雾面把方向光斑摊得越宽、峰值越低。 */
+vec3 daylightEnv(vec2 p, float rough, vec3 tint, vec2 dir){
+  vec2 perp = vec2(-dir.y, dir.x);
+  float along = dot(p, dir);
+
+  /* 来自光源方向的天空漫射渐变 */
+  float skyFall = 0.50 + 0.50 * smoothstep(-0.55, 0.60, along);
+  float heightFall = 0.78 + 0.22 * smoothstep(-0.55, 0.55, p.y);
+  vec3 col = tint * (0.052 * (1.0 + 0.35 * rough) * skyFall * heightFall);
+
+  /* 柔和方向光斑（前/后表面用不同 p 与 rough 采样，自然形成视差重影） */
+  float spread = 1.0 + 0.30 * rough;
+  vec2 q = p - dir * 0.18;
+  float qa = dot(q, dir);
+  float qc = dot(q, perp);
+  float g1 = (qa * qa) / (0.070 * spread * 0.070 * spread) + (qc * qc) / (0.21 * spread * 0.21 * spread);
+  float g2 = (qa * qa) / (0.032 * spread * 0.032 * spread) + (qc * qc) / (0.11 * spread * 0.11 * spread);
+  float peakK = 1.0 / (0.58 + 0.42 * spread);
+  col += tint * (exp(-g1) * 1.50 + exp(-g2) * 0.85) * peakK;
+
+  /* 斜向窗光带的柔和散射，随光源方向旋转 */
+  float band = abs(qa - 0.08 * qc);
+  float w = (0.026 + 0.038 * rough) * spread;
+  col += tint * (1.0 - smoothstep(w * 0.35, w * 1.8, band)) * 0.48 * peakK;
+  return max(col, 0.0);
 }
 
 /* 程序化暗室环境：冷色顶部渐变 + 柔和墙面 + 主斜向柔光窗 + 细辅助灯带。
@@ -132,6 +173,11 @@ void main(){
   float reflectK = clamp(uGlassReflect, 0.0, 2.0);
   float dirt = clamp(uGlassDirt, 0.0, 2.0);
   float camK = clamp(uCam, 0.0, 2.0);
+  float dayAmt = clamp(uDaylight, 0.0, 2.0);
+  float dayK = dayAmt * glassK;
+  vec3 dayTint = daylightTint(uDaylightTemp);
+  float dayRad = radians(uDaylightAngle);
+  vec2 dayDir = vec2(cos(dayRad), sin(dayRad));
 
   /* 视角：屏幕平面法线 +Z，中心与边缘形成轻微视角差 */
   vec3 V = normalize(vec3(-tilt.x * 0.78, -tilt.y * 0.78, 1.0));
@@ -193,22 +239,30 @@ void main(){
   float occl = clamp((dust * 0.55 + scratch * 0.34 + smudge * 0.08) * dirtK, 0.0, 0.72);
   panelLin *= 1.0 - occl;
 
-  /* 环境反射：前表面清晰像 + 后表面较虚、偏移的重影像 */
+  /* 环境反射：前表面清晰像 + 后表面较虚、偏移的重影像；自然光与暗室环境相加 */
   vec2 envP = p + tilt * (0.008 * thickGlass);
-  vec3 envFront = envRadiance(envP, rough);
+  vec3 envFront = envRadiance(envP, rough) + daylightEnv(envP, rough, dayTint, dayDir) * dayK;
   vec2 backOff = vec2(1.25, 0.72) * cellP * thick * (0.55 + 0.45 * glassK);
   vec2 envBp = envP + backOff + tilt * (0.009 * thickGlass);
+  vec2 eb1 = envBp + vec2(0.006, 0.003) * rough;
+  vec2 eb2 = envBp - vec2(0.006, 0.003) * rough;
   vec3 envBack = 0.5 * (
-    envRadiance(envBp + vec2(0.006, 0.003) * rough, rough + 0.35) +
-    envRadiance(envBp - vec2(0.006, 0.003) * rough, rough + 0.35)
+    envRadiance(eb1, rough + 0.35) + daylightEnv(eb1, rough + 0.35, dayTint, dayDir) * dayK +
+    envRadiance(eb2, rough + 0.35) + daylightEnv(eb2, rough + 0.35, dayTint, dayDir) * dayK
   );
   vec3 envCol = envFront + 0.46 * envBack * vec3(0.93, 0.97, 1.02);
   float reflGain = reflectK * glassK * fresnel * (1.0 + 0.55 * camK);
   reflGain *= 1.0 + (dust * 0.85 + scratch * 1.25 + smudge * 0.48) * dirtK;
   vec3 reflCol = envCol * reflGain;
 
-  /* 油膜 / 灰尘散射（不受 Fresnel 镜面系数约束的漫散射部分） */
+  /* 油膜 / 灰尘散射（不受 Fresnel 镜面系数约束的漫散射部分）；自然光下灰尘与指纹会提亮 */
   vec3 dirtScatter = vec3(0.50, 0.58, 0.72) * (dust * 0.014 + scratch * 0.010) * dirtK;
+  dirtScatter += dayTint * dayK * (dust * 0.060 + scratch * 0.045 + smudge * 0.028) * dirtK
+               * (1.0 + 0.25 * reflectK);
+
+  /* 自然光透入后的面纱眩光 / 黑位抬升：强光下屏幕对比度下降 */
+  vec3 veilLin = dayTint * dayK * (0.006 + 0.012 * rough)
+               * (1.0 + 0.35 * smudge * dirtK) * (1.0 + 0.15 * camK);
 
   /* 双面重影：偏移随玻璃厚度与视角变化，轻微色散形成彩色边 */
   float ghostGeom = min(thick, 2.5) * (1.12 - 0.12 * rough);
@@ -237,11 +291,12 @@ void main(){
     hazeLin = max(LED2SRGB * hazeLed, 0.0) * hazeAmt;
   }
 
-  /* 玻璃边缘倒角高光 */
+  /* 玻璃边缘倒角高光：暗室灯带 + 自然光在玻璃边缘的散射 */
   vec3 edgeGlow = vec3(0.12, 0.15, 0.21) * edgeLine * thick * min(glassK, 1.5)
                 * (0.35 + 0.35 * reflectK);
+  edgeGlow += dayTint * edgeLine * thick * dayK * (0.045 + 0.075 * reflectK);
 
-  vec3 total = panelLin + ghostLin + hazeLin + reflCol + dirtScatter + edgeGlow;
+  vec3 total = panelLin + ghostLin + hazeLin + reflCol + dirtScatter + edgeGlow + veilLin;
   vec3 mapped = toneMap(max(total, 0.0) * uExposure);
   outColor = vec4(pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`;

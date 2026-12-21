@@ -45,6 +45,9 @@ export const DEFAULT_HARDWARE = Object.freeze({
   glassRough: 1,     // AG 防眩表面粗糙度（雾度与散射）
   glassReflect: 1,   // 环境反射强度（菲涅尔反射 / 柔光窗）
   glassDirt: 0.4,    // 表面灰尘 / 细划痕 / 指纹油膜强度
+  daylight: 0,       // 自然光 / 窗光强度（0 = 关闭，保持暗室观感）
+  daylightTemp: 5600,// 自然光色温 K（2500 暖黄 ~ 9000 冷蓝）
+  daylightAngle: 135,// 自然光方向（度，0=右，90=上，135=左上）
   isp: 1,            // 相机 ISP 强度（AE/AWB / 锐化 / 色度抽样 / 眩光）
   hotAge: 0,         // 热点加速老化倍率（0 = 关闭，避免默认长时间停留后色衰）
 });
@@ -61,6 +64,7 @@ export const HARDWARE_SPEC = Object.freeze({
   irDrop: [0, 2, 0], ripple: [0, 2, 0], pwmMode: [0, 2, 1], driverDelay: [0, 2, 0], responseMs: [0, 150, 1],
   assembly: [0, 2, 0], mura: [0, 2, 0], glass: [0, 2, 0], glassThickness: [0, 3, 0],
   glassRough: [0, 2, 0], glassReflect: [0, 2, 0], glassDirt: [0, 2, 0], isp: [0, 2, 0], hotAge: [0, 2, 0],
+  daylight: [0, 2, 0], daylightTemp: [2500, 9000, 0], daylightAngle: [0, 360, 0],
 });
 
 /**
@@ -97,6 +101,7 @@ export const HARDWARE_QUERY_ALIASES = Object.freeze({
   ir: 'irDrop', ripple: 'ripple', pwmmode: 'pwmMode', delay: 'driverDelay', resp: 'responseMs',
   assembly: 'assembly', mura: 'mura', glass: 'glass', gthick: 'glassThickness', grough: 'glassRough',
   greflect: 'glassReflect', gdirt: 'glassDirt', isp: 'isp', hotage: 'hotAge',
+  daylight: 'daylight', daytemp: 'daylightTemp', dayangle: 'daylightAngle',
 });
 
 /** Clamp + quantize one hardware value exactly like the prototype did. */

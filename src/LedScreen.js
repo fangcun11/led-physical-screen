@@ -293,6 +293,8 @@ export class LedScreen {
       glass: this._loc(glassP, 'uGlass'), thickness: this._loc(glassP, 'uGlassThickness'),
       rough: this._loc(glassP, 'uGlassRough'), reflect: this._loc(glassP, 'uGlassReflect'),
       dirt: this._loc(glassP, 'uGlassDirt'), cam: this._loc(glassP, 'uCam'),
+      daylight: this._loc(glassP, 'uDaylight'), daylightTemp: this._loc(glassP, 'uDaylightTemp'),
+      daylightAngle: this._loc(glassP, 'uDaylightAngle'),
     };
     this.UC = {
       view: this._loc(camP, 'uView'), phys: this._loc(camP, 'uPhys'), time: this._loc(camP, 'uTime'),
@@ -585,6 +587,9 @@ export class LedScreen {
     gl.uniform1f(UG.rough, HW.glassRough);
     gl.uniform1f(UG.reflect, HW.glassReflect);
     gl.uniform1f(UG.dirt, HW.glassDirt);
+    gl.uniform1f(UG.daylight, HW.daylight);
+    gl.uniform1f(UG.daylightTemp, HW.daylightTemp);
+    gl.uniform1f(UG.daylightAngle, HW.daylightAngle);
     gl.uniform1f(UG.cam, useCam ? HW.cameraStrength : 0.0);
     this.drawFS();
 

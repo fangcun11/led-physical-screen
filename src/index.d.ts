@@ -39,6 +39,9 @@ export interface HardwareParams {
   glassRough: number;
   glassReflect: number;
   glassDirt: number;
+  daylight: number;
+  daylightTemp: number;
+  daylightAngle: number;
   isp: number;
   hotAge: number;
 }
