@@ -108,6 +108,7 @@ npm run preview  # 预览 dist/
 ├── tests/                     # Vitest 单元测试（硬件/字体/缓冲/着色器/触摸/分辨率/演示场景/虚拟画布/扫描线/B 站解析）
 ├── .github/workflows/ci.yml   # GitHub Actions：npm ci + test + build
 ├── docs/preview.jpg           # README 预览图
+├── godot/                     # Godot 4.4+ 移植版（插件 + Demo + 测试 + 截图工具）
 ├── licenses/                  # 第三方字体许可证
 ├── THIRD_PARTY_NOTICES.md
 └── LICENSE                    # MITNC-1.0
@@ -445,6 +446,18 @@ URL 查询参数使用兼容原型的短别名，例如：
 - `tests/dotFont.test.js`：锁定 **160** 阈值，防止 Windows DirectWrite 的 93/129 灰阶边缘把点阵字变粗变糊
 - `tests/shaders.test.js`：锁定 `bcmGain()` 直接调用、不写成三元表达式，避免 Intel/ANGLE D3D11 下链接失败导致黑屏；同时断言着色器不再硬编码 128×256
 - `npm run build`：Vite 生产构建；GitHub Actions 在 push/PR 时执行 `npm ci` + 测试 + 构建
+
+## Godot 4 移植版
+
+仓库的 [`godot/`](./godot/) 目录提供了原生 Godot 4.4+（GDScript + CanvasItem Shader）移植版，与 Web 版共享同一套硬件参数 schema、默认值、分辨率规则和预设：
+
+- `LedVirtualCanvas`：逻辑分辨率 `SubViewport` 虚拟画布 + 内嵌 `LedScreen`；只需写 `draw_callback` 做 2D 绘制，或向 `get_canvas_root()` 挂载节点，内容会自动经过 Bloom、LED 灯珠成像和盖板玻璃后显示。
+- `LedScreen`：接收任意 `Texture2D`（`ViewportTexture` / `ImageTexture` / 视频帧等），提供多分辨率 LED + 玻璃物理屏渲染。
+- 渲染管线：虚拟画布 → 半分辨率 Bloom `SubViewport` → Panel `SubViewport`（静态 EMIT + PRESENT 合并）→ Glass 全屏合成；支持暗室/自然光窗面反射、盖板玻璃全部分项、坏点注入、PWM/BCM/打散、视角、公差、Mura、老化与模组拼缝等。
+- 运行 Demo：用 Godot 4.4+ 打开 `godot/project.godot`，或执行 `godot --path godot`；headless 冒烟测试：`godot --headless --path godot --script res://tests/smoke_test.gd`。
+- 完整 API、参数支持表和与 Web 版的功能差异（动态热场/IR 压降/扫描线刷新/拍屏 ISP 等暂未移植）见 [`godot/README.md`](./godot/README.md)。
+
+![Godot demo](./docs/godot-preview.png)
 
 ## 许可证
 

@@ -5,3 +5,6 @@ Thumbs.db
 *.log
 .idea/
 .vscode/
+
+# Godot
+godot/.godot/

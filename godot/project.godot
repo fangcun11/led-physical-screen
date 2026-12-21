@@ -1,0 +1,28 @@
+; Engine configuration file.
+; Open this folder with Godot 4.4+ to run the Godot demo.
+
+config_version=5
+
+[application]
+
+config/name="LED Physical Screen Godot"
+config/description="Godot port of the led-physical-screen LED matrix + cover glass simulation."
+run/main_scene="res://demo/main.tscn"
+config/features=PackedStringArray("4.4", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/led_physical_screen/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.027, 0.043, 0.086, 1)
