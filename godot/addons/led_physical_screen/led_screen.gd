@@ -1,19 +1,32 @@
 class_name LedScreen
 extends Control
-## Physical LED matrix renderer for Godot.
-## Pipeline: surface texture -> bloom SubViewport -> panel SubViewport (LED cells) -> glass shader -> screen.
+## Physical LED matrix renderer for Godot 4.8 — full port of the WebGL2 pipeline:
+## scan reveal -> EMIT (dynamic thermal / power / burn-in / response trailing / PWM-BCM) ->
+## 4-level HDR bloom -> PRESENT (LED dies / package / assembly / Mura / crosstalk) ->
+## GLASS (cover glass + daylight) -> optional CAM (camera ISP). All parameters mirror src/hardware.js.
 
 signal resolution_changed(width: int, height: int)
 signal hardware_changed
 
 const Hardware = preload("res://addons/led_physical_screen/led_hardware.gd")
-const PanelShaderResource = preload("res://addons/led_physical_screen/shaders/led_panel.gdshader")
-const GlassShaderResource = preload("res://addons/led_physical_screen/shaders/led_glass.gdshader")
-const BloomShaderResource = preload("res://addons/led_physical_screen/shaders/led_bloom.gdshader")
+const ScanShader = preload("res://addons/led_physical_screen/shaders/led_scan.gdshader")
+const EmitShader = preload("res://addons/led_physical_screen/shaders/led_emit.gdshader")
+const BurnShader = preload("res://addons/led_physical_screen/shaders/led_burn.gdshader")
+const StatsShader = preload("res://addons/led_physical_screen/shaders/led_stats.gdshader")
+const PreShader = preload("res://addons/led_physical_screen/shaders/led_pre.gdshader")
+const DownShader = preload("res://addons/led_physical_screen/shaders/led_down.gdshader")
+const BlurShader = preload("res://addons/led_physical_screen/shaders/led_bloom.gdshader")
+const PanelShader = preload("res://addons/led_physical_screen/shaders/led_panel.gdshader")
+const GlassShader = preload("res://addons/led_physical_screen/shaders/led_glass.gdshader")
+const CameraShader = preload("res://addons/led_physical_screen/shaders/led_camera.gdshader")
 
 const HDR_SCALE := 4.0
 const MIN_EXPOSURE := 0.05
 const MAX_EXPOSURE := 1.2
+const BLOOM_LEVELS := 4
+const MAX_PANEL_SIZE := 2048
+const AMBIENT := 0.55
+const BURN_AMT := 0.62
 
 var _resolution: Vector2i = Hardware.DEFAULT_RESOLUTION
 var _hardware: Dictionary = Hardware.defaults()
@@ -21,16 +34,94 @@ var _exposure: float = 0.45
 var _surface_texture: Texture2D = null
 
 var _white_texture: ImageTexture
+var _black_texture: ImageTexture
 var _display: TextureRect
-var _bloom_viewport: SubViewport
-var _bloom_rect: TextureRect
+var _camera_material: ShaderMaterial
+
+# scan reveal ping-pong
+var _scan_views: Array = []
+var _scan_rects: Array = []
+var _scan_mats: Array = []
+var _scan_prev_idx := -1
+var _scan_active := false
+var _scan_first_frame := true
+var _scan_start_time := 0.0
+var _scan_change_phase := 0.0
+var _current_scene_texture: Texture2D
+
+# burn-in ping-pong
+var _burn_views: Array = []
+var _burn_rects: Array = []
+var _burn_mats: Array = []
+var _burn_prev_idx := -1
+var _burn_current_texture: Texture2D
+var _burn_accum := 0.0
+var _burn_clear_pending := false
+
+# scene load statistics
+var _stats_viewport: SubViewport
+var _stats_rect: TextureRect
+var _stats_material: ShaderMaterial
+
+# emit ping-pong
+var _emit_views: Array = []
+var _emit_rects: Array = []
+var _emit_mats: Array = []
+var _emit_prev_idx := -1
+var _emit_frames := 0
+var _last_emit_sim_time := -1.0
+var _current_emit_texture: Texture2D
+
+# bloom chain: pre -> (down ->) H -> V for 4 levels
+var _pre_viewport: SubViewport
+var _pre_rect: TextureRect
+var _pre_material: ShaderMaterial
+var _bloom_down_views: Array = []
+var _bloom_down_rects: Array = []
+var _bloom_down_mats: Array = []
+var _bloom_h_views: Array = []
+var _bloom_h_rects: Array = []
+var _bloom_h_mats: Array = []
+var _bloom_v_views: Array = []
+var _bloom_v_rects: Array = []
+var _bloom_v_mats: Array = []
+var _bloom_sizes: Array = []
+
+# present / glass
 var _panel_viewport: SubViewport
 var _panel_rect: TextureRect
 var _panel_material: ShaderMaterial
+var _glass_viewport: SubViewport
+var _glass_rect: TextureRect
 var _glass_material: ShaderMaterial
-var _bloom_material: ShaderMaterial
+
+# module state
+var _mods_x := 4
+var _mods_y := 8
+var _mods := 32
+var _mod_state_texture: ImageTexture
+var _mod_load: PackedFloat32Array = PackedFloat32Array()
+var _mod_heat: PackedFloat32Array = PackedFloat32Array()
+var _mod_sag: PackedFloat32Array = PackedFloat32Array()
+var _mod_age: PackedFloat32Array = PackedFloat32Array()
+var _mod_tmp: PackedFloat32Array = PackedFloat32Array()
+
+# dynamic simulation state
+var _sim_time := 2.0
+var _load_target := 0.0
+var _last_load := 0.0
+var _heat_now := 0.0
+var _rail_now := 0.0
+var _avg_r := 0.0
+var _avg_g := 0.0
+var _avg_b := 0.0
+var _cam_ae := 1.0
+var _cam_awb: Array = [1.0, 1.0, 1.0]
+
+var _panel_size := Vector2i(128, 256)
 var _panel_resize_pending := false
 var _ready_done := false
+var _last_delta := 0.016
 
 
 var resolution: Vector2i:
@@ -49,107 +140,288 @@ var exposure: float:
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clip_contents = true
-	_white_texture = _make_white_texture()
+	_white_texture = _make_solid_texture(Color.WHITE)
+	_black_texture = _make_solid_texture(Color.BLACK)
 
-	_panel_material = ShaderMaterial.new()
-	_panel_material.shader = PanelShaderResource
-	_glass_material = ShaderMaterial.new()
-	_glass_material.shader = GlassShaderResource
-	_bloom_material = ShaderMaterial.new()
-	_bloom_material.shader = BloomShaderResource
+	_compute_mod_dims()
+	_reset_dynamic_arrays()
+	_build_pipeline()
+	_apply_grid()
+	_apply_hardware()
 
+
+func _make_solid_texture(color: Color) -> ImageTexture:
+	var img := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+	img.fill(color)
+	return ImageTexture.create_from_image(img)
+
+
+func _make_material(shader_res: Shader) -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = shader_res
+	return mat
+
+
+func _add_pass_viewport(node_name: String, vp_size: Vector2i, mat: ShaderMaterial, update_mode: int = SubViewport.UPDATE_ALWAYS, hdr: bool = false) -> Array:
+	var vp := SubViewport.new()
+	vp.name = node_name
+	vp.size = vp_size
+	vp.disable_3d = true
+	vp.use_hdr_2d = hdr
+	vp.transparent_bg = false
+	vp.gui_disable_input = true
+	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+	vp.render_target_update_mode = update_mode
+	add_child(vp)
+
+	var rect := TextureRect.new()
+	rect.name = "Pass"
+	rect.texture = _white_texture
+	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	rect.stretch_mode = TextureRect.STRETCH_SCALE
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rect.position = Vector2.ZERO
+	rect.size = Vector2(vp_size)
+	rect.material = mat
+	vp.add_child(rect)
+	return [vp, rect, mat]
+
+
+func _set_pass_size(entry: Array, vp_size: Vector2i) -> void:
+	var vp: SubViewport = entry[0]
+	var rect: TextureRect = entry[1]
+	vp.size = vp_size
+	rect.size = Vector2(vp_size)
+
+
+func _build_pipeline() -> void:
+	# 1) Scan reveal pass (ping-pong, created first so downstream samples newest frame).
+	for i in range(2):
+		var mat := _make_material(ScanShader)
+		var entry := _add_pass_viewport("Scan%d" % i, _resolution, mat, SubViewport.UPDATE_DISABLED)
+		_scan_views.append(entry[0])
+		_scan_rects.append(entry[1])
+		_scan_mats.append(mat)
+
+	# 2) Burn-in accumulation pass (ping-pong).
+	for i in range(2):
+		var mat := _make_material(BurnShader)
+		var entry := _add_pass_viewport("Burn%d" % i, _resolution, mat, SubViewport.UPDATE_DISABLED, true)
+		_burn_views.append(entry[0])
+		_burn_rects.append(entry[1])
+		_burn_mats.append(mat)
+
+	# 3) Scene load statistics (one texel per 32x32 module).
+	_stats_material = _make_material(StatsShader)
+	var stats_entry := _add_pass_viewport("SceneStats", Vector2i(_mods_x, _mods_y), _stats_material)
+	_stats_viewport = stats_entry[0]
+	_stats_rect = stats_entry[1]
+
+	# 4) EMIT pass (logical resolution, ping-pong for response trailing).
+	for i in range(2):
+		var mat := _make_material(EmitShader)
+		var entry := _add_pass_viewport("Emit%d" % i, _resolution, mat, SubViewport.UPDATE_DISABLED, true)
+		_emit_views.append(entry[0])
+		_emit_rects.append(entry[1])
+		_emit_mats.append(mat)
+
+	# 5) Bloom: prefilter + 4 levels of downsample / separable blur.
+	_pre_material = _make_material(PreShader)
+	var pre_entry := _add_pass_viewport("BloomPre", _bloom_size_for_level(0), _pre_material, SubViewport.UPDATE_ALWAYS, true)
+	_pre_viewport = pre_entry[0]
+	_pre_rect = pre_entry[1]
+
+	for i in range(BLOOM_LEVELS):
+		var lv_size := _bloom_size_for_level(i)
+		_bloom_sizes.append(lv_size)
+		if i > 0:
+			var dmat := _make_material(DownShader)
+			var dentry := _add_pass_viewport("BloomDown%d" % i, lv_size, dmat, SubViewport.UPDATE_ALWAYS, true)
+			_bloom_down_views.append(dentry[0])
+			_bloom_down_rects.append(dentry[1])
+			_bloom_down_mats.append(dmat)
+		else:
+			_bloom_down_views.append(null)
+			_bloom_down_rects.append(null)
+			_bloom_down_mats.append(null)
+
+		var hmat := _make_material(BlurShader)
+		var hentry := _add_pass_viewport("BloomH%d" % i, lv_size, hmat, SubViewport.UPDATE_ALWAYS, true)
+		_bloom_h_views.append(hentry[0])
+		_bloom_h_rects.append(hentry[1])
+		_bloom_h_mats.append(hmat)
+
+		var vmat := _make_material(BlurShader)
+		var ventry := _add_pass_viewport("BloomV%d" % i, lv_size, vmat, SubViewport.UPDATE_ALWAYS, true)
+		_bloom_v_views.append(ventry[0])
+		_bloom_v_rects.append(ventry[1])
+		_bloom_v_mats.append(vmat)
+
+	# 6) PRESENT pass at output backing resolution.
+	_panel_material = _make_material(PanelShader)
+	var panel_entry := _add_pass_viewport("PanelViewport", Vector2i(128, 256), _panel_material, SubViewport.UPDATE_ALWAYS, true)
+	_panel_viewport = panel_entry[0]
+	_panel_rect = panel_entry[1]
+
+	# 7) GLASS pass at output backing resolution.
+	_glass_material = _make_material(GlassShader)
+	var glass_entry := _add_pass_viewport("GlassViewport", Vector2i(128, 256), _glass_material)
+	_glass_viewport = glass_entry[0]
+	_glass_rect = glass_entry[1]
+
+	# 8) Optional CAM pass on the final display control.
+	_camera_material = _make_material(CameraShader)
 	_display = TextureRect.new()
 	_display.name = "Display"
-	_display.texture = _white_texture
+	_display.texture = _glass_viewport.get_texture()
 	_display.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_display.stretch_mode = TextureRect.STRETCH_SCALE
 	_display.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_display.material = _glass_material
+	_display.position = Vector2.ZERO
+	_display.size = size
 	add_child(_display)
 
-	_bloom_viewport = SubViewport.new()
-	_bloom_viewport.name = "BloomViewport"
-	_bloom_viewport.disable_3d = true
-	_bloom_viewport.transparent_bg = false
-	_bloom_viewport.gui_disable_input = true
-	_bloom_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	_bloom_viewport.size = _bloom_size()
-	add_child(_bloom_viewport)
+	_ensure_mod_state_texture()
+	_current_scene_texture = _black_texture
+	_burn_current_texture = _black_texture
+	_current_emit_texture = _black_texture
+	_link_static_textures()
 
-	_bloom_rect = TextureRect.new()
-	_bloom_rect.name = "BloomRect"
-	_bloom_rect.texture = _white_texture
-	_bloom_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_bloom_rect.stretch_mode = TextureRect.STRETCH_SCALE
-	_bloom_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_bloom_rect.material = _bloom_material
-	_bloom_rect.size = Vector2(_bloom_viewport.size)
-	_bloom_viewport.add_child(_bloom_rect)
 
-	_panel_viewport = SubViewport.new()
-	_panel_viewport.name = "PanelViewport"
-	_panel_viewport.disable_3d = true
-	_panel_viewport.transparent_bg = false
-	_panel_viewport.gui_disable_input = true
-	_panel_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	_panel_viewport.size = Vector2i(128, 256)
-	add_child(_panel_viewport)
+func _link_static_textures() -> void:
+	# Bloom links are mostly static; emit source and scan/burn ping-pong textures are relinked per frame.
+	_pre_material.set_shader_parameter("u_src", _current_emit_texture)
+	_pre_material.set_shader_parameter("u_thr", 2.0 / HDR_SCALE)
+	_pre_material.set_shader_parameter("u_knee", 1.0 / HDR_SCALE)
 
-	_panel_rect = TextureRect.new()
-	_panel_rect.name = "PanelRect"
-	_panel_rect.texture = _white_texture
-	_panel_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_panel_rect.stretch_mode = TextureRect.STRETCH_SCALE
-	_panel_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_panel_rect.material = _panel_material
-	_panel_rect.size = Vector2(128, 256)
-	_panel_viewport.add_child(_panel_rect)
+	for i in range(BLOOM_LEVELS):
+		var hmat: ShaderMaterial = _bloom_h_mats[i]
+		var vmat: ShaderMaterial = _bloom_v_mats[i]
+		if i == 0:
+			hmat.set_shader_parameter("u_src", _pre_viewport.get_texture())
+		else:
+			var dmat: ShaderMaterial = _bloom_down_mats[i]
+			dmat.set_shader_parameter("u_src", _bloom_v_views[i - 1].get_texture())
+			hmat.set_shader_parameter("u_src", _bloom_down_views[i].get_texture())
+		hmat.set_shader_parameter("u_dir", Vector2(1.0, 0.0))
+		vmat.set_shader_parameter("u_src", _bloom_h_views[i].get_texture())
+		vmat.set_shader_parameter("u_dir", Vector2(0.0, 1.0))
 
-	_apply_grid()
-	_apply_hardware()
-	_update_cell_px()
+	_panel_material.set_shader_parameter("u_b1", _bloom_v_views[0].get_texture())
+	_panel_material.set_shader_parameter("u_b2", _bloom_v_views[1].get_texture())
+	_panel_material.set_shader_parameter("u_b3", _bloom_v_views[2].get_texture())
+	_panel_material.set_shader_parameter("u_b4", _bloom_v_views[3].get_texture())
+	_glass_material.set_shader_parameter("u_panel", _panel_viewport.get_texture())
+	_glass_material.set_shader_parameter("u_b3", _bloom_v_views[2].get_texture())
+	_glass_material.set_shader_parameter("u_b4", _bloom_v_views[3].get_texture())
+	_camera_material.set_shader_parameter("u_view", _glass_viewport.get_texture())
+
+
+func _bloom_size_for_level(level: int) -> Vector2i:
+	var w := int(_resolution.x / 2)
+	var h := int(_resolution.y / 2)
+	for i in range(level):
+		w = int(w / 2)
+		h = int(h / 2)
+	return Vector2i(max(2, w), max(2, h))
+
+
+func _compute_mod_dims() -> void:
+	_mods_x = int(_resolution.x / Hardware.MODULE_SIZE)
+	_mods_y = int(_resolution.y / Hardware.MODULE_SIZE)
+	_mods = _mods_x * _mods_y
+
+
+func _reset_dynamic_arrays() -> void:
+	_mod_load = PackedFloat32Array()
+	_mod_load.resize(_mods)
+	_mod_heat = PackedFloat32Array()
+	_mod_heat.resize(_mods)
+	_mod_sag = PackedFloat32Array()
+	_mod_sag.resize(_mods)
+	_mod_age = PackedFloat32Array()
+	_mod_age.resize(_mods)
+	_mod_tmp = PackedFloat32Array()
+	_mod_tmp.resize(_mods)
+
+
+func _reset_dynamic_state() -> void:
+	_sim_time = 2.0
+	_load_target = 0.0
+	_last_load = 0.0
+	_heat_now = 0.0
+	_rail_now = 0.0
+	_avg_r = 0.0
+	_avg_g = 0.0
+	_avg_b = 0.0
+	_cam_ae = 1.0
+	_cam_awb = [1.0, 1.0, 1.0]
+	_emit_frames = 0
+	_last_emit_sim_time = -1.0
+	_emit_prev_idx = -1
+	_burn_accum = 0.0
+	_burn_prev_idx = -1
+	_burn_clear_pending = false
+	_scan_prev_idx = -1
+	_scan_active = false
+	_scan_first_frame = true
+	_scan_start_time = 0.0
+	_scan_change_phase = 0.0
+	_current_scene_texture = _black_texture
+	_burn_current_texture = _black_texture
+	_current_emit_texture = _black_texture
+	_reset_dynamic_arrays()
+
+
+func _ensure_mod_state_texture() -> void:
+	var bytes := PackedByteArray()
+	bytes.resize(_mods * 16)
+	var img := Image.create_from_data(_mods, 1, false, Image.FORMAT_RGBAF, bytes)
+	if _mod_state_texture == null or _mod_state_texture.get_width() != _mods:
+		_mod_state_texture = ImageTexture.create_from_image(img)
+	else:
+		_mod_state_texture.update(img)
+
+
+func _upload_mod_state() -> void:
+	if _mod_state_texture == null:
+		return
+	var bytes := PackedByteArray()
+	bytes.resize(_mods * 16)
+	for i in range(_mods):
+		var base := i * 16
+		bytes.encode_float(base + 0, clampf(float(_mod_heat[i]), 0.0, 1.3))
+		bytes.encode_float(base + 4, float(_mod_sag[i]))
+		bytes.encode_float(base + 8, float(_mod_age[i]))
+		bytes.encode_float(base + 12, 1.0)
+	var img := Image.create_from_data(_mods, 1, false, Image.FORMAT_RGBAF, bytes)
+	_mod_state_texture.update(img)
 
 
 func _ready() -> void:
 	_ready_done = true
 	_display.position = Vector2.ZERO
 	_display.size = size
-	_assign_viewport_textures()
 	_update_panel_size()
-	_update_cell_px()
-	if size.x > 1.0 and size.y > 1.0:
-		_schedule_panel_resize()
+	set_process(true)
 
 
 func _make_white_texture() -> ImageTexture:
-	var img := Image.create(1, 1, false, Image.FORMAT_RGBA8)
-	img.fill(Color.WHITE)
-	return ImageTexture.create_from_image(img)
+	return _white_texture
 
 
-func _bloom_size() -> Vector2i:
-	return Vector2i(max(1, int(_resolution.x / 2)), max(1, int(_resolution.y / 2)))
-
-
-func _assign_viewport_textures() -> void:
-	_panel_material.set_shader_parameter("u_bloom", _bloom_viewport.get_texture())
-	_glass_material.set_shader_parameter("u_panel", _panel_viewport.get_texture())
-	_glass_material.set_shader_parameter("u_bloom", _bloom_viewport.get_texture())
-	if _surface_texture != null:
-		_panel_material.set_shader_parameter("u_scene", _surface_texture)
-		_bloom_material.set_shader_parameter("u_source", _surface_texture)
+func get_surface_texture() -> Texture2D:
+	return _surface_texture
 
 
 ## Feed any Texture2D (ViewportTexture, ImageTexture, video frame...) into the LED screen.
 func set_surface_texture(texture: Texture2D) -> void:
 	_surface_texture = texture
-	if texture != null:
-		_panel_material.set_shader_parameter("u_scene", texture)
-		_bloom_material.set_shader_parameter("u_source", texture)
-
-
-func get_surface_texture() -> Texture2D:
-	return _surface_texture
+	_stats_material.set_shader_parameter("u_scene", _surface_texture if _surface_texture != null else _black_texture)
+	for i in range(2):
+		_scan_mats[i].set_shader_parameter("u_pending", _surface_texture if _surface_texture != null else _black_texture)
+	if _surface_texture == null:
+		_current_scene_texture = _black_texture
 
 
 func set_resolution(width: int, height: int) -> bool:
@@ -161,16 +433,19 @@ func set_resolution(width: int, height: int) -> bool:
 	if next == _resolution:
 		return true
 	_resolution = next
+	_compute_mod_dims()
+	_reset_dynamic_state()
 	_apply_grid()
+	_ensure_mod_state_texture()
 	_apply_hardware()
-	_update_cell_px()
 	resolution_changed.emit(width, height)
 	return true
 
 
 func set_exposure(value: float) -> void:
 	_exposure = clampf(value, MIN_EXPOSURE, MAX_EXPOSURE)
-	_glass_material.set_shader_parameter("u_exposure", _exposure)
+	if _glass_material != null:
+		_glass_material.set_shader_parameter("u_exposure", _exposure)
 
 
 func get_exposure() -> float:
@@ -179,9 +454,24 @@ func get_exposure() -> float:
 
 ## Apply a partial hardware patch; keys/defaults match src/hardware.js.
 func set_hardware(patch: Dictionary) -> void:
+	var prev_cam := float(_hardware["camera"]) > 0.5
+	var prev_scan := int(_hardware["scanHz"])
 	Hardware.apply_patch(_hardware, patch)
+	_clamp_hardware_to_resolution()
+	if (float(_hardware["camera"]) > 0.5) != prev_cam:
+		_cam_ae = 1.0
+		_cam_awb = [1.0, 1.0, 1.0]
+	if int(_hardware["scanHz"]) != prev_scan and int(_hardware["scanHz"]) <= 0:
+		complete_scan_immediate()
 	_apply_hardware()
 	hardware_changed.emit()
+
+
+func _clamp_hardware_to_resolution() -> void:
+	var spec := Hardware.hardware_spec_for_resolution(_resolution.x, _resolution.y)
+	for key in spec.keys():
+		if _hardware.has(key):
+			_hardware[key] = Hardware.clamp_value(_hardware[key], spec[key])
 
 
 func get_hardware() -> Dictionary:
@@ -190,62 +480,122 @@ func get_hardware() -> Dictionary:
 
 func reset_hardware() -> void:
 	_hardware = Hardware.defaults()
+	_clamp_hardware_to_resolution()
+	reset_thermal_state()
+	clear_burn_in()
+	_cam_ae = 1.0
+	_cam_awb = [1.0, 1.0, 1.0]
 	_apply_hardware()
 	hardware_changed.emit()
 
 
+func _camera_enabled() -> bool:
+	return float(_hardware["camera"]) > 0.5 and float(_hardware["cameraStrength"]) > 0.01
+
+
+func dim_duty() -> float:
+	var d := clampf(float(_hardware["brightness"]), 0.05, 1.0)
+	var mode := int(_hardware["dimMode"])
+	if mode == 0:
+		return 1.0
+	if mode == 1:
+		return d
+	return pow(d, 0.65)
+
+
 func _apply_grid() -> void:
 	var grid_vec := Vector2(float(_resolution.x), float(_resolution.y))
+	_compute_mod_dims()
+	for i in range(2):
+		_set_pass_size([_scan_views[i], _scan_rects[i]], _resolution)
+		_scan_mats[i].set_shader_parameter("u_grid", grid_vec)
+		_set_pass_size([_burn_views[i], _burn_rects[i]], _resolution)
+		_burn_mats[i].set_shader_parameter("u_scene", _surface_texture if _surface_texture != null else _black_texture)
+		_set_pass_size([_emit_views[i], _emit_rects[i]], _resolution)
+		_emit_mats[i].set_shader_parameter("u_grid", grid_vec)
+		_emit_mats[i].set_shader_parameter("u_mod_cols", float(_mods_x))
+		_emit_mats[i].set_shader_parameter("u_mod_count", float(_mods))
+
+	_set_pass_size([_stats_viewport, _stats_rect], Vector2i(_mods_x, _mods_y))
+	_stats_material.set_shader_parameter("u_mods", Vector2(float(_mods_x), float(_mods_y)))
+
+	# Bloom level sizes and source texel sizes.
+	_pre_material.set_shader_parameter("u_src_texel", Vector2(1.0 / float(_resolution.x), 1.0 / float(_resolution.y)))
+	_set_pass_size([_pre_viewport, _pre_rect], _bloom_size_for_level(0))
+	var prev_size := _resolution
+	for i in range(BLOOM_LEVELS):
+		var lv_size := _bloom_size_for_level(i)
+		_bloom_sizes[i] = lv_size
+		if i > 0:
+			_set_pass_size([_bloom_down_views[i], _bloom_down_rects[i]], lv_size)
+			_bloom_down_mats[i].set_shader_parameter("u_src_texel", Vector2(1.0 / float(prev_size.x), 1.0 / float(prev_size.y)))
+		_set_pass_size([_bloom_h_views[i], _bloom_h_rects[i]], lv_size)
+		_set_pass_size([_bloom_v_views[i], _bloom_v_rects[i]], lv_size)
+		var texel := Vector2(1.0 / float(lv_size.x), 1.0 / float(lv_size.y))
+		_bloom_h_mats[i].set_shader_parameter("u_src_texel", texel)
+		_bloom_v_mats[i].set_shader_parameter("u_src_texel", texel)
+		prev_size = lv_size
+
 	_panel_material.set_shader_parameter("u_grid", grid_vec)
-	_glass_material.set_shader_parameter("u_grid", grid_vec)
-	_bloom_material.set_shader_parameter("u_source_texel", Vector2(1.0 / float(_resolution.x), 1.0 / float(_resolution.y)))
 	_panel_material.set_shader_parameter("u_hdr_scale", HDR_SCALE)
+	_panel_material.set_shader_parameter("u_ambient", AMBIENT)
+	_glass_material.set_shader_parameter("u_grid", grid_vec)
 	_glass_material.set_shader_parameter("u_hdr_scale", HDR_SCALE)
-	_bloom_viewport.size = _bloom_size()
-	_bloom_rect.size = Vector2(_bloom_viewport.size)
+	_glass_material.set_shader_parameter("u_exposure", _exposure)
+	_camera_material.set_shader_parameter("u_phys", Vector2(_panel_size))
+	_update_panel_size()
 
 
 func _apply_hardware() -> void:
 	var hw := _hardware
-	var w: float = float(_resolution.x)
-	var h: float = float(_resolution.y)
-	var mods_x: int = int(_resolution.x / Hardware.MODULE_SIZE)
-	var mods_y: int = int(_resolution.y / Hardware.MODULE_SIZE)
-	var mods: float = float(max(1, mods_x * mods_y))
-	var subpixels: float = 3.0 * w * h
+	var w := float(_resolution.x)
+	var h := float(_resolution.y)
+	var mods := float(max(1, _mods))
+	var subpixels := 3.0 * w * h
+	var levels := max(1.0, pow(2.0, float(hw["pwmBits"])) - 1.0)
 
-	_panel_material.set_shader_parameter("u_hdr_scale", HDR_SCALE)
-	_panel_material.set_shader_parameter("u_bloom_strength", float(hw["bloom"]))
-	_panel_material.set_shader_parameter("u_seam", float(hw["seam"]))
-	_panel_material.set_shader_parameter("u_tolerance", float(hw["tolerance"]))
-	_panel_material.set_shader_parameter("u_view_angle", float(hw["viewAngle"]))
-	_panel_material.set_shader_parameter("u_ghosting", float(hw["ghosting"]))
-	_panel_material.set_shader_parameter("u_mura", float(hw["mura"]))
-	_panel_material.set_shader_parameter("u_assembly", float(hw["assembly"]))
-	_panel_material.set_shader_parameter("u_driver", float(hw["driverIC"]))
-	_panel_material.set_shader_parameter("u_pwm_bits", float(hw["pwmBits"]))
-	_panel_material.set_shader_parameter("u_pwm_mode", float(hw["pwmMode"]))
-	_panel_material.set_shader_parameter("u_dim_mode", float(hw["dimMode"]))
-	_panel_material.set_shader_parameter("u_brightness", float(hw["brightness"]))
-	_panel_material.set_shader_parameter("u_low_drive", float(hw["lowDrive"]))
-	_panel_material.set_shader_parameter("u_aging_hours", float(hw["agingHours"]))
-	var glass_k: float = clampf(float(hw["glass"]), 0.0, 2.0)
-	var glass_thick: float = clampf(float(hw["glassThickness"]), 0.0, 3.0)
-	_panel_material.set_shader_parameter("u_parallax", 0.45 * glass_k * glass_thick)
-	_panel_material.set_shader_parameter("u_def_a", Vector4(
+	var def_a := Vector4(
 		float(hw["deadPixels"]) / subpixels,
 		float(hw["weakPixels"]) / subpixels,
 		float(hw["stuckPixels"]) / subpixels,
 		float(hw["blinkPixels"]) / subpixels
-	))
-	_panel_material.set_shader_parameter("u_def_b", Vector4(
+	)
+	var def_b := Vector4(
 		float(hw["deadRows"]) / h,
 		float(hw["deadCols"]) / w,
 		float(hw["moduleFail"]) / mods,
 		float(hw["deadClusters"]) / mods
-	))
+	)
+	for i in range(2):
+		var em: ShaderMaterial = _emit_mats[i]
+		em.set_shader_parameter("u_hdr_scale", HDR_SCALE)
+		em.set_shader_parameter("u_def_a", def_a)
+		em.set_shader_parameter("u_def_b", def_b)
+		em.set_shader_parameter("u_tol", Vector2(float(hw["tolerance"]), float(hw["lowDrive"])))
+		em.set_shader_parameter("u_thermal", float(hw["thermal"]))
+		em.set_shader_parameter("u_driver", float(hw["driverIC"]))
+		em.set_shader_parameter("u_pwm_levels", levels)
+		em.set_shader_parameter("u_pwm_mode", float(hw["pwmMode"]))
+		em.set_shader_parameter("u_burn_amt", BURN_AMT)
+		em.set_shader_parameter("u_dim", float(hw["brightness"]))
+		em.set_shader_parameter("u_dim_mode", float(hw["dimMode"]))
+		em.set_shader_parameter("u_age", float(hw["agingHours"]))
+		em.set_shader_parameter("u_ir_drop", float(hw["irDrop"]))
+		em.set_shader_parameter("u_ripple", float(hw["ripple"]))
+		em.set_shader_parameter("u_resp_ms", float(hw["responseMs"]))
 
-	_glass_material.set_shader_parameter("u_exposure", _exposure)
+	var glass_k := clampf(float(hw["glass"]), 0.0, 2.0)
+	var glass_thick := clampf(float(hw["glassThickness"]), 0.0, 3.0)
+	_panel_material.set_shader_parameter("u_hdr_scale", HDR_SCALE)
+	_panel_material.set_shader_parameter("u_bloom", float(hw["bloom"]))
+	_panel_material.set_shader_parameter("u_ghosting", float(hw["ghosting"]))
+	_panel_material.set_shader_parameter("u_seam", float(hw["seam"]))
+	_panel_material.set_shader_parameter("u_view_angle", float(hw["viewAngle"]))
+	_panel_material.set_shader_parameter("u_tolerance", float(hw["tolerance"]))
+	_panel_material.set_shader_parameter("u_assembly", float(hw["assembly"]))
+	_panel_material.set_shader_parameter("u_mura", float(hw["mura"]))
+	_panel_material.set_shader_parameter("u_parallax", 0.45 * glass_k * glass_thick)
+
 	_glass_material.set_shader_parameter("u_glass", float(hw["glass"]))
 	_glass_material.set_shader_parameter("u_glass_thickness", float(hw["glassThickness"]))
 	_glass_material.set_shader_parameter("u_glass_rough", float(hw["glassRough"]))
@@ -254,14 +604,33 @@ func _apply_hardware() -> void:
 	_glass_material.set_shader_parameter("u_daylight", float(hw["daylight"]))
 	_glass_material.set_shader_parameter("u_daylight_temp", float(hw["daylightTemp"]))
 	_glass_material.set_shader_parameter("u_daylight_angle", float(hw["daylightAngle"]))
-	_glass_material.set_shader_parameter("u_camera", float(hw["camera"]))
-	_glass_material.set_shader_parameter("u_camera_strength", float(hw["cameraStrength"]))
+	_glass_material.set_shader_parameter("u_cam", float(hw["cameraStrength"]) if _camera_enabled() else 0.0)
+
+	_camera_material.set_shader_parameter("u_cam", float(hw["cameraStrength"]))
+	_camera_material.set_shader_parameter("u_pwm_freq", float(hw["pwmFreq"]))
+	_camera_material.set_shader_parameter("u_duty", dim_duty())
+	_camera_material.set_shader_parameter("u_isp", float(hw["isp"]))
+	_camera_material.set_shader_parameter("u_ripple", float(hw["ripple"]))
+	_display.material = _camera_material if _camera_enabled() else null
 
 
-func _update_cell_px() -> void:
-	var cpx: float = max(1.0, max(size.x, 1.0) / float(_resolution.x))
-	_panel_material.set_shader_parameter("u_cell_px", cpx)
-	_glass_material.set_shader_parameter("u_cell_px", cpx)
+func _update_panel_size() -> void:
+	_panel_resize_pending = false
+	if _panel_viewport == null:
+		return
+	var target := Vector2i(max(1, int(round(size.x))), max(1, int(round(size.y))))
+	target.x = min(target.x, MAX_PANEL_SIZE)
+	target.y = min(target.y, MAX_PANEL_SIZE)
+	if target == _panel_size and _panel_viewport.size == target:
+		return
+	_panel_size = target
+	_panel_viewport.size = target
+	_panel_rect.size = Vector2(target)
+	_glass_viewport.size = target
+	_glass_rect.size = Vector2(target)
+	_panel_material.set_shader_parameter("u_phys", Vector2(target))
+	_glass_material.set_shader_parameter("u_phys", Vector2(target))
+	_camera_material.set_shader_parameter("u_phys", Vector2(target))
 
 
 func _schedule_panel_resize() -> void:
@@ -271,24 +640,337 @@ func _schedule_panel_resize() -> void:
 	call_deferred("_update_panel_size")
 
 
-func _update_panel_size() -> void:
-	_panel_resize_pending = false
-	if not is_inside_tree():
-		return
-	var target := Vector2i(max(1, int(round(size.x))), max(1, int(round(size.y))))
-	target.x = min(target.x, 2048)
-	target.y = min(target.y, 2048)
-	if _panel_viewport.size != target:
-		_panel_viewport.size = target
-		_panel_rect.size = Vector2(target)
-	_update_cell_px()
-
-
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_RESIZED:
 		if _display != null:
 			_display.position = Vector2.ZERO
 			_display.size = size
 		if _ready_done:
-			_update_cell_px()
 			_schedule_panel_resize()
+
+
+# ===================== simulation state =====================
+
+func _read_scene_stats() -> void:
+	if _stats_viewport == null or DisplayServer.get_name() == "headless":
+		return
+	var img := _stats_viewport.get_texture().get_image()
+	if img == null or img.is_empty():
+		return
+	if img.get_width() != _mods_x or img.get_height() != _mods_y:
+		return
+	var sum_l := 0.0
+	var sr := 0.0
+	var sg := 0.0
+	var sb := 0.0
+	for row in range(_mods_y):
+		for x in range(_mods_x):
+			var c := img.get_pixel(x, row)
+			var lum := clampf(c.r, 0.0, 1.0)
+			lum = lum * lum
+			var r := clampf(c.g, 0.0, 1.0)
+			r = r * r
+			var g := clampf(c.b, 0.0, 1.0)
+			g = g * g
+			var b := clampf(c.a, 0.0, 1.0)
+			b = b * b
+			var idx := row * _mods_x + x
+			_mod_load[idx] = clampf(lum * 2.2, 0.0, 1.2)
+			sum_l += lum
+			sr += r
+			sg += g
+			sb += b
+	var n := float(max(1, _mods_x * _mods_y))
+	_avg_r = sr / n
+	_avg_g = sg / n
+	_avg_b = sb / n
+	_load_target = clampf((sum_l / n) * 2.2, 0.0, 1.2)
+	_last_load = _load_target
+
+
+func _update_thermal(dt: float) -> void:
+	if dt <= 0.0:
+		return
+	var hw := _hardware
+	var tau_h := max(0.2, float(hw["heatTau"]))
+	var k_therm := clampf(float(hw["thermal"]), 0.0, 2.0)
+	var a_heat := 1.0 - exp(-dt / tau_h)
+	var a_diff := 1.0 - exp(-dt / max(0.08, tau_h * 0.16))
+
+	for i in range(_mods):
+		var target: float = clampf(float(_mod_load[i]) * k_therm, 0.0, 1.2)
+		_mod_heat[i] += (target - float(_mod_heat[i])) * a_heat
+
+	for i in range(_mods):
+		_mod_tmp[i] = _mod_heat[i]
+	for by in range(_mods_y):
+		for bx in range(_mods_x):
+			var i := by * _mods_x + bx
+			var total := 0.0
+			var count := 0
+			if bx > 0:
+				total += _mod_tmp[i - 1]
+				count += 1
+			if bx < _mods_x - 1:
+				total += _mod_tmp[i + 1]
+				count += 1
+			if by > 0:
+				total += _mod_tmp[i - _mods_x]
+				count += 1
+			if by < _mods_y - 1:
+				total += _mod_tmp[i + _mods_x]
+				count += 1
+			var own_h: float = float(_mod_tmp[i])
+			var avg_n: float = total / float(count) if count > 0 else own_h
+			var nh: float = own_h + (avg_n - own_h) * a_diff
+			if bx == 0 or bx == _mods_x - 1 or by == 0 or by == _mods_y - 1:
+				nh -= nh * a_diff * 0.015
+			_mod_heat[i] = clampf(nh, 0.0, 1.3)
+
+	var hot_age := float(hw["hotAge"])
+	if hot_age > 0.001:
+		for i in range(_mods):
+			var nt: float = float(_mod_heat[i]) / 1.2 + 0.18 * min(1.2, _rail_now)
+			if nt > 0.03:
+				_mod_age[i] = min(2.0e6, float(_mod_age[i]) + dt * 110.0 * hot_age * pow(nt, 1.4) * k_therm)
+
+	_rail_now += (_load_target - _rail_now) * (1.0 - exp(-dt / 0.14))
+	if _rail_now < 0.0:
+		_rail_now = 0.0
+	var hs := 0.0
+	for i in range(_mods):
+		hs += _mod_heat[i]
+	_heat_now = hs / float(max(1, _mods))
+
+
+func _compute_power_sag() -> void:
+	var col_total := PackedFloat32Array()
+	col_total.resize(_mods_x)
+	for bx in range(_mods_x):
+		var total := 0.0
+		for by in range(_mods_y):
+			total += float(_mod_load[by * _mods_x + bx])
+		col_total[bx] = total
+	var center_x := float(_mods_x - 1) * 0.5
+	for bx in range(_mods_x):
+		var dist := abs(float(bx) - center_x)
+		var above := 0.0
+		for by in range(_mods_y):
+			var i := by * _mods_x + bx
+			var own: float = float(_mod_load[i])
+			var vert: float = 0.07 * (above + 0.5 * own) * (1.0 + 0.15 * float(_mod_heat[i]))
+			var horiz: float = 0.09 * float(col_total[bx]) * dist
+			_mod_sag[i] = clampf(vert + horiz, 0.0, 2.4)
+			above += own
+
+
+func _update_cam_isp(dt: float) -> void:
+	if not _camera_enabled() or float(_hardware["isp"]) <= 0.001:
+		return
+	if dt <= 0.0:
+		return
+	var lum := max(0.002, 0.2126 * _avg_r + 0.7152 * _avg_g + 0.0722 * _avg_b)
+	var lum_disp := max(0.015, lum * max(0.12, float(_hardware["brightness"])))
+	var target_ae := clampf(0.24 / lum_disp, 0.80, 1.45)
+	_cam_ae += (target_ae - _cam_ae) * (1.0 - exp(-dt / 0.55))
+	var mr := (_avg_r + _avg_g + _avg_b) / 3.0 + 1e-4
+	var target_r := clampf(pow(mr / (_avg_r + 1e-4), 0.42), 0.82, 1.22)
+	var target_b := clampf(pow(mr / (_avg_b + 1e-4), 0.42), 0.82, 1.22)
+	var k_wb := 1.0 - exp(-dt / 1.1)
+	_cam_awb[0] += (target_r - _cam_awb[0]) * k_wb
+	_cam_awb[1] = 1.0
+	_cam_awb[2] += (target_b - _cam_awb[2]) * k_wb
+
+
+func _render_burn(rate: float, clear: bool) -> void:
+	var next_idx := 0 if _burn_prev_idx != 0 else 1
+	var mat: ShaderMaterial = _burn_mats[next_idx]
+	mat.set_shader_parameter("u_scene", _surface_texture if _surface_texture != null else _black_texture)
+	if _burn_prev_idx >= 0:
+		mat.set_shader_parameter("u_prev_burn", _burn_views[_burn_prev_idx].get_texture())
+	else:
+		mat.set_shader_parameter("u_prev_burn", _black_texture)
+	mat.set_shader_parameter("u_rate", rate)
+	mat.set_shader_parameter("u_clear", 1.0 if clear else 0.0)
+	_burn_views[next_idx].render_target_update_mode = SubViewport.UPDATE_ONCE
+	if _burn_prev_idx >= 0:
+		_burn_views[_burn_prev_idx].render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_burn_prev_idx = next_idx
+	_burn_current_texture = _burn_views[next_idx].get_texture()
+
+
+func _update_burn(dt: float) -> void:
+	if _burn_clear_pending:
+		_render_burn(0.0, true)
+		_burn_clear_pending = false
+		_burn_accum = 0.0
+		return
+	var burn_in := float(_hardware["burnIn"])
+	if burn_in <= 0.001:
+		_burn_accum = 0.0
+		return
+	_burn_accum += dt
+	if _burn_accum < 0.09:
+		return
+	var step := min(0.5, _burn_accum)
+	_burn_accum = 0.0
+	_render_burn(0.055 * burn_in * step, false)
+
+
+func clear_burn_in() -> void:
+	_burn_clear_pending = true
+	_burn_prev_idx = -1
+	_burn_current_texture = _black_texture
+	_burn_accum = 0.0
+	for i in range(_mods):
+		_mod_age[i] = 0.0
+
+
+func reset_thermal_state() -> void:
+	for i in range(_mods):
+		_mod_load[i] = 0.0
+		_mod_heat[i] = 0.0
+		_mod_sag[i] = 0.0
+		_mod_age[i] = 0.0
+	_heat_now = 0.0
+	_rail_now = 0.0
+	_load_target = 0.0
+	_last_load = 0.0
+	_emit_frames = 0
+	_last_emit_sim_time = -1.0
+	_emit_prev_idx = -1
+
+
+func complete_scan_immediate() -> void:
+	_scan_active = false
+	_scan_first_frame = false
+	_scan_prev_idx = -1
+
+
+func _update_scan(_dt: float) -> void:
+	if _surface_texture == null:
+		for i in range(2):
+			_scan_views[i].render_target_update_mode = SubViewport.UPDATE_DISABLED
+		_current_scene_texture = _black_texture
+		return
+	var hz := int(_hardware["scanHz"])
+	if hz <= 0:
+		for i in range(2):
+			_scan_views[i].render_target_update_mode = SubViewport.UPDATE_DISABLED
+		_scan_active = false
+		_current_scene_texture = _surface_texture
+		return
+
+	var full := false
+	if _scan_first_frame:
+		_scan_first_frame = false
+		full = true
+		_scan_active = false
+	elif not _scan_active:
+		_scan_active = true
+		_scan_change_phase = fposmod(_sim_time * float(hz), 1.0)
+		_scan_start_time = _sim_time
+	if _scan_active:
+		var delta_scan: float = (_sim_time - _scan_start_time) * float(hz)
+		if delta_scan >= 1.0:
+			full = true
+			_scan_active = false
+
+	var next_idx := 0 if _scan_prev_idx != 0 else 1
+	var mat: ShaderMaterial = _scan_mats[next_idx]
+	mat.set_shader_parameter("u_pending", _surface_texture)
+	if _scan_prev_idx >= 0:
+		mat.set_shader_parameter("u_prev_shown", _scan_views[_scan_prev_idx].get_texture())
+	else:
+		mat.set_shader_parameter("u_prev_shown", _black_texture)
+	mat.set_shader_parameter("u_delta", clampf((_sim_time - _scan_start_time) * float(hz), 0.0, 1.0))
+	mat.set_shader_parameter("u_change_phase", _scan_change_phase)
+	mat.set_shader_parameter("u_skew_rows", clampf(float(_hardware["driverDelay"]), 0.0, 2.0) * 3.0)
+	mat.set_shader_parameter("u_full", 1.0 if full else 0.0)
+	_scan_views[next_idx].render_target_update_mode = SubViewport.UPDATE_ONCE
+	if _scan_prev_idx >= 0:
+		_scan_views[_scan_prev_idx].render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_scan_prev_idx = next_idx
+	_current_scene_texture = _scan_views[next_idx].get_texture()
+
+
+func _schedule_emit() -> void:
+	var dt_emit := 0.0
+	if _emit_frames > 0 and _last_emit_sim_time >= 0.0:
+		dt_emit = clampf(_sim_time - _last_emit_sim_time, 0.001, 0.12)
+	var next_idx := 0 if _emit_prev_idx != 0 else 1
+	var mat: ShaderMaterial = _emit_mats[next_idx]
+	mat.set_shader_parameter("u_scene", _current_scene_texture)
+	mat.set_shader_parameter("u_burn", _burn_current_texture)
+	if _emit_prev_idx >= 0:
+		mat.set_shader_parameter("u_prev_emit", _emit_views[_emit_prev_idx].get_texture())
+	else:
+		mat.set_shader_parameter("u_prev_emit", _black_texture)
+	mat.set_shader_parameter("u_mod_state", _mod_state_texture)
+	mat.set_shader_parameter("u_heat", Vector2(clampf(_heat_now, 0.0, 1.2), clampf(_rail_now, 0.0, 1.2)))
+	mat.set_shader_parameter("u_time", _sim_time)
+	mat.set_shader_parameter("u_dt", dt_emit)
+	_emit_views[next_idx].render_target_update_mode = SubViewport.UPDATE_ONCE
+	if _emit_prev_idx >= 0:
+		_emit_views[_emit_prev_idx].render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_emit_prev_idx = next_idx
+	_current_emit_texture = _emit_views[next_idx].get_texture()
+	_emit_frames += 1
+	_last_emit_sim_time = _sim_time
+
+
+func _sync_frame_uniforms() -> void:
+	_pre_material.set_shader_parameter("u_src", _current_emit_texture)
+	_panel_material.set_shader_parameter("u_emit", _current_emit_texture)
+	_camera_material.set_shader_parameter("u_time", _sim_time)
+	_camera_material.set_shader_parameter("u_ae", _cam_ae)
+	_camera_material.set_shader_parameter("u_awb", Vector3(_cam_awb[0], _cam_awb[1], _cam_awb[2]))
+	_display.texture = _glass_viewport.get_texture()
+
+
+func _process(delta: float) -> void:
+	if not _ready_done:
+		return
+	if delta > 0.0:
+		_last_delta = delta
+	_sim_time += _last_delta
+	_read_scene_stats()
+	_update_thermal(_last_delta)
+	_update_cam_isp(_last_delta)
+	_update_burn(_last_delta)
+	_update_scan(_last_delta)
+	_compute_power_sag()
+	_upload_mod_state()
+	_schedule_emit()
+	_sync_frame_uniforms()
+
+
+## Advance the simulation manually (useful for deterministic tests / headless capture).
+func advance(dt: float) -> void:
+	if dt <= 0.0:
+		return
+	_sim_time += dt
+	_update_thermal(dt)
+	_update_cam_isp(dt)
+	_update_burn(dt)
+
+
+func get_state() -> Dictionary:
+	return {
+		"load": _last_load,
+		"load_target": _load_target,
+		"heat": _heat_now,
+		"rail": _rail_now,
+		"scan_active": _scan_active,
+		"camera": _camera_enabled(),
+		"sim_time": _sim_time,
+		"resolution": [_resolution.x, _resolution.y],
+		"modules": [_mods_x, _mods_y],
+		"mod_heat": Array(_mod_heat),
+		"mod_sag": Array(_mod_sag),
+		"mod_age": Array(_mod_age),
+		"cam_ae": _cam_ae,
+		"cam_awb": _cam_awb.duplicate(),
+		"emit_frames": _emit_frames,
+		"hardware": get_hardware(),
+	}

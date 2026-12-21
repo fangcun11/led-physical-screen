@@ -12,6 +12,7 @@ var _res_picker: OptionButton
 var _daylight_label: Label
 var _daylight_slider: HSlider
 var _glass_toggle: CheckButton
+var _camera_toggle: CheckButton
 var _dead_slider: HSlider
 var _state_label: Label
 var _play_hint: Label
@@ -111,6 +112,12 @@ func _build_ui() -> void:
 	_glass_toggle.button_pressed = true
 	_glass_toggle.toggled.connect(_on_glass_toggled)
 	panel.add_child(_glass_toggle)
+
+	_camera_toggle = CheckButton.new()
+	_camera_toggle.text = "Camera capture (ISP)"
+	_camera_toggle.button_pressed = false
+	_camera_toggle.toggled.connect(_on_camera_toggled)
+	panel.add_child(_camera_toggle)
 
 	_add_section_label(panel, "Dead pixels (defect injection)")
 	_dead_slider = HSlider.new()
@@ -290,6 +297,12 @@ func _on_glass_toggled(on: bool) -> void:
 	_update_state_label()
 
 
+func _on_camera_toggled(on: bool) -> void:
+	_screen.set_hardware({"camera": 1 if on else 0})
+	_screen.queue_canvas_redraw()
+	_update_state_label()
+
+
 func _on_dead_changed(value: float) -> void:
 	_screen.set_hardware({"deadPixels": int(round(value))})
 	_screen.queue_canvas_redraw()
@@ -303,6 +316,7 @@ func _update_daylight_label(value: float) -> void:
 func _update_state_label() -> void:
 	var res: Vector2i = _screen.resolution
 	var hw: Dictionary = _screen.get_hardware()
-	_state_label.text = "grid %d×%d · glass %.1f · daylight %.2f · %s" % [
-		res.x, res.y, float(hw["glass"]), float(hw["daylight"]), "playing" if _playing else "paused"
+	_state_label.text = "grid %d×%d · glass %.1f · daylight %.2f · cam %s · %s" % [
+		res.x, res.y, float(hw["glass"]), float(hw["daylight"]),
+		"on" if float(hw["camera"]) > 0.5 else "off", "playing" if _playing else "paused"
 	]

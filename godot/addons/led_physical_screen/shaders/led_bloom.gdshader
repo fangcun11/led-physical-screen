@@ -1,25 +1,22 @@
 shader_type canvas_item;
 render_mode unshaded;
 
-uniform sampler2D u_source : filter_linear, repeat_disable;
-uniform vec2 u_source_texel = vec2(0.0078125, 0.00390625);
+/* Separable Gaussian blur, 9-tap weights matching Web BLUR_FRAG. */
+uniform sampler2D u_src : filter_nearest, repeat_disable;
+uniform vec2 u_src_texel = vec2(0.015625, 0.0078125);
+uniform vec2 u_dir = vec2(1.0, 0.0);
 
-/* 2D 13-tap Gaussian approximation of the multi-level LED bloom PSF. */
+vec3 tap(vec2 uv) {
+	vec2 edge = u_src_texel * 0.5;
+	return texture(u_src, clamp(uv, edge, vec2(1.0) - edge)).rgb;
+}
+
 void fragment() {
-	vec2 uv = UV;
-	vec2 t = u_source_texel;
-	vec3 c = texture(u_source, uv).rgb * 0.22;
-	c += (texture(u_source, uv + vec2(t.x * 1.5, 0.0)).rgb
-		+ texture(u_source, uv - vec2(t.x * 1.5, 0.0)).rgb
-		+ texture(u_source, uv + vec2(0.0, t.y * 1.5)).rgb
-		+ texture(u_source, uv - vec2(0.0, t.y * 1.5)).rgb) * 0.09;
-	c += (texture(u_source, uv + vec2(t.x * 3.2, t.y * 1.6)).rgb
-		+ texture(u_source, uv + vec2(-t.x * 3.2, t.y * 1.6)).rgb
-		+ texture(u_source, uv + vec2(t.x * 3.2, -t.y * 1.6)).rgb
-		+ texture(u_source, uv + vec2(-t.x * 3.2, -t.y * 1.6)).rgb) * 0.055;
-	c += (texture(u_source, uv + vec2(t.x * 4.2, 0.0)).rgb
-		+ texture(u_source, uv - vec2(t.x * 4.2, 0.0)).rgb) * 0.055;
-	c += (texture(u_source, uv + vec2(0.0, t.y * 4.0)).rgb
-		+ texture(u_source, uv - vec2(0.0, t.y * 4.0)).rgb) * 0.045;
+	vec2 step_uv = u_dir * u_src_texel;
+	vec3 c = tap(UV) * 0.227027;
+	c += (tap(UV + step_uv) + tap(UV - step_uv)) * 0.1945946;
+	c += (tap(UV + step_uv * 2.0) + tap(UV - step_uv * 2.0)) * 0.1216216;
+	c += (tap(UV + step_uv * 3.0) + tap(UV - step_uv * 3.0)) * 0.054054;
+	c += (tap(UV + step_uv * 4.0) + tap(UV - step_uv * 4.0)) * 0.016216;
 	COLOR = vec4(c, 1.0);
 }

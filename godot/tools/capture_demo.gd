@@ -30,6 +30,18 @@ func _run() -> void:
 			var parts := arg.substr(6).split("x")
 			if parts.size() == 2:
 				res_override = Vector2i(int(parts[0]), int(parts[1]))
+		elif arg.begins_with("--camera="):
+			hw_patch["camera"] = int(arg.substr(9))
+		elif arg.begins_with("--burn="):
+			hw_patch["burnIn"] = float(arg.substr(7))
+		elif arg.begins_with("--hot-age="):
+			hw_patch["hotAge"] = float(arg.substr(10))
+		elif arg.begins_with("--pwm-mode="):
+			hw_patch["pwmMode"] = int(arg.substr(11))
+		elif arg.begins_with("--scan-hz="):
+			hw_patch["scanHz"] = int(arg.substr(10))
+		elif arg.begins_with("--thermal="):
+			hw_patch["thermal"] = float(arg.substr(10))
 	if res_override != Vector2i.ZERO:
 		for i in range(5):
 			if Hardware.RESOLUTION_PRESETS[i] == res_override:
@@ -44,6 +56,22 @@ func _run() -> void:
 		var glass_on: bool = float(hw_patch["glass"]) > 0.0
 		scene._glass_toggle.button_pressed = glass_on
 		scene._on_glass_toggled(glass_on)
+	if hw_patch.has("camera") and scene.get("_camera_toggle") != null:
+		var cam_on: bool = int(hw_patch["camera"]) > 0
+		scene._camera_toggle.button_pressed = cam_on
+		scene._on_camera_toggled(cam_on)
+	if scene._screen != null and not hw_patch.is_empty():
+		var patch: Dictionary = hw_patch.duplicate()
+		if patch.has("daylight"):
+			patch.erase("daylight")
+		if patch.has("glass"):
+			patch.erase("glass")
+		if patch.has("deadPixels"):
+			patch.erase("deadPixels")
+		if patch.has("camera"):
+			patch.erase("camera")
+		if not patch.is_empty():
+			scene._screen.set_hardware(patch)
 	for i in range(frames):
 		await process_frame
 	await RenderingServer.frame_post_draw

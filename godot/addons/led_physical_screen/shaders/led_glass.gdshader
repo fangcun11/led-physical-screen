@@ -4,9 +4,10 @@ render_mode unshaded;
 /* GLASS pass: cover glass transmission, refraction/dispersion, daylight window reflection,
    Fresnel environment, double-surface ghosting, AG haze, dust/scratches, bevel and tone map. */
 uniform sampler2D u_panel : filter_linear, repeat_disable;
-uniform sampler2D u_bloom : filter_linear, repeat_disable;
+uniform sampler2D u_b3 : filter_linear, repeat_disable;
+uniform sampler2D u_b4 : filter_linear, repeat_disable;
+uniform vec2 u_phys = vec2(336.0, 672.0);
 uniform vec2 u_grid = vec2(128.0, 256.0);
-uniform float u_cell_px = 4.0;
 uniform float u_hdr_scale = 4.0;
 uniform float u_exposure = 0.45;
 uniform float u_glass = 1.0;
@@ -17,8 +18,7 @@ uniform float u_glass_dirt = 0.4;
 uniform float u_daylight = 0.0;
 uniform float u_daylight_temp = 5600.0;
 uniform float u_daylight_angle = 135.0;
-uniform float u_camera = 0.0;
-uniform float u_camera_strength = 1.0;
+uniform float u_cam = 0.0;
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
@@ -164,11 +164,11 @@ float smudge_mask(vec2 p) {
 
 void fragment() {
 	vec2 uv = UV;
-	float aspect = u_grid.x / u_grid.y;
+	float aspect = u_phys.x / max(u_phys.y, 1.0);
 	vec2 p = vec2((uv.x - 0.5) * aspect, 0.5 - uv.y);
 	vec2 tilt = clamp(vec2((uv.x - 0.5) * 2.0, (0.5 - uv.y) * 2.0), vec2(-1.0), vec2(1.0));
 	vec2 cell_uv = vec2(1.0 / u_grid.x, 1.0 / u_grid.y);
-	float cell_px = max(1.0, u_cell_px);
+	float cell_px = max(1.0, u_phys.x / u_grid.x);
 	float px_scale = 1.0 / max(cell_px * u_grid.y, 1.0);
 
 	float glass_k = clamp(u_glass, 0.0, 2.0);
@@ -176,7 +176,7 @@ void fragment() {
 	float rough = clamp(u_glass_rough, 0.0, 2.0);
 	float reflect_k = clamp(u_glass_reflect, 0.0, 2.0);
 	float dirt = clamp(u_glass_dirt, 0.0, 2.0);
-	float cam_k = clamp(u_camera, 0.0, 1.0) * clamp(u_camera_strength, 0.0, 2.0);
+	float cam_k = clamp(u_cam, 0.0, 2.0);
 	float day_amt = clamp(u_daylight, 0.0, 2.0);
 	float day_k = day_amt * glass_k;
 	vec3 day_tint = daylight_tint(u_daylight_temp);
@@ -274,8 +274,7 @@ void fragment() {
 			vec2 jit = (vec2(vnoise(n_coord + vec2(3.1, 3.1)), vnoise(n_coord + vec2(27.7, 27.7))) - vec2(0.5))
 				* cell_uv * (0.9 * rough);
 			vec2 huv = clamp(uv + jit, vec2(0.0), vec2(1.0));
-			vec3 haze_srgb = pow(max(texture(u_bloom, huv).rgb, vec3(0.0)), vec3(2.2));
-			vec3 haze_led = haze_srgb * u_hdr_scale;
+			vec3 haze_led = (texture(u_b3, huv).rgb * 0.45 + texture(u_b4, huv).rgb * 0.55) * u_hdr_scale;
 			float haze_amt = 0.055 * glass_k * rough_gain * (1.0 + 0.8 * a2);
 			haze_amt *= 1.0 + 0.32 * smudge * dirt_k;
 			haze_lin = max(led_to_srgb(haze_led), vec3(0.0)) * haze_amt;

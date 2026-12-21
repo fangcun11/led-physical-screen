@@ -1,43 +1,53 @@
-# LED Physical Screen · Godot 4 移植版
+# LED Physical Screen · Godot 4.8 移植版
 
-用 **Godot 4.4+（GDScript + CanvasItem Shader）** 实现的物理 LED 点阵屏与盖板玻璃模拟，接口与 Web 版保持同一套硬件参数 schema 和分辨率规则。
+用 **Godot 4.8+（GDScript + CanvasItem Shader）** 实现的物理 LED 点阵屏、盖板玻璃与拍屏成像模拟。硬件参数 schema、默认值、分辨率规则与 WebGL2 版完全一致，并补齐了 Web 版的全部动态模拟与渲染 Pass。
 
-- `LedVirtualCanvas`：逻辑分辨率虚拟画布（`SubViewport`）+ 内嵌 `LedScreen`，调用方只负责 2D 绘制，画面自动经过 Bloom、LED 灯珠成像和盖板玻璃后显示到控件。
+- `LedVirtualCanvas`：逻辑分辨率虚拟画布（`SubViewport`）+ 内嵌 `LedScreen`，调用方只负责 2D 绘制，画面自动经过扫描、EMIT、4 级 Bloom、PRESENT、GLASS、可选 CAM 后显示到控件。
 - `LedScreen`：独立物理屏渲染节点，可接收任意 `Texture2D`（`ViewportTexture`、`ImageTexture`、视频帧等）。
-- `LedHardware`：硬件参数默认值、钳制范围、分辨率校验与预设（与 `src/hardware.js` / `src/constants.js` 对齐）。
+- `LedHardware`：43 个硬件参数的默认值、钳制范围、分辨率校验与预设（与 `src/hardware.js` / `src/constants.js` 对齐）。
 
 ![Godot demo preview](../docs/godot-preview.png)
 
 ## 运行 Demo
 
-需要 **Godot 4.4+**（本仓库使用 4.4.1 验证，渲染后端为 `gl_compatibility` / OpenGL 3）。
+需要 **Godot 4.8+**（本项目在 **Godot 4.8.stable.official.6b1d9928d**、`gl_compatibility` / OpenGL 3 后端下验证）。
 
 ```bash
-# 用编辑器打开 godot/ 目录（project.godot），或直接运行主场景
+# 用 Godot 4.8 打开 godot/ 目录（project.godot），或直接运行主场景
 godot --path godot
 
-# Headless 逻辑冒烟测试（无 GPU 环境即可运行）
+# Headless 逻辑/接口冒烟测试（无 GPU 环境即可运行）
 godot --headless --path godot --script res://tests/smoke_test.gd
 
-# 在无显示器的 Linux 下渲染一帧验证截图（Xvfb + Mesa 软件 OpenGL）
+# 真实 OpenGL 渲染验证（无显示器 Linux 用 Xvfb + Mesa 软件 OpenGL）
+LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 900x700x24" \
+  godot --path godot --rendering-driver opengl3 --resolution 700x700 \
+  --script res://tests/render_test.gd
+
+# 渲染并保存 demo 截图
 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1400x900x24" \
   godot --path godot --rendering-driver opengl3 --resolution 1280x720 \
   --script res://tools/capture_demo.gd -- --out=/tmp/godot_demo.png
 ```
 
-`capture_demo.gd` 还支持 `--daylight=0.85`、`--res=256x256`、`--dead=12`、`--glass=0`、`--frames=45` 用于生成不同参数下的验证截图。
+`capture_demo.gd` 支持参数：`--out=...`、`--frames=45`、`--res=256x256`、`--daylight=0.85`、`--glass=0`、`--dead=12`、`--camera=1`、`--burn=1`、`--hot-age=1`、`--pwm-mode=1`、`--scan-hz=0`、`--thermal=1`。加 `--camera=1` 时也会同步勾选界面里的 Camera 开关。
 
 Demo 场景（`demo/main.tscn`）右侧是控制面板，左侧是 `LedVirtualCanvas`：
 
 - 逻辑分辨率下拉：`64×128` / `128×128` / `128×256`（默认）/ `256×256` / `256×512`
 - `Daylight / window reflection` 滑杆：自然光/窗面反射强度 `0.00 ~ 1.50`
 - `Cover glass layer` 开关：盖板玻璃层总强度 `1.0` / `0.0`
+- `Camera capture (ISP)` 开关：开启完整拍屏 Pass（PWM 条带、滚动快门、桶形畸变、对焦、色差、噪点、AE/AWB 等）
 - `Dead pixels` 滑杆：注入坏点数量 `0 ~ 24`
 - 轻点屏幕：暂停 / 恢复动画；长按屏幕：切换自然光（0 ↔ 0.85）
 
 自然光下的盖板窗面反射效果：
 
 ![Godot daylight preview](../docs/godot-daylight.png)
+
+开启拍屏（Camera capture）后的效果：
+
+![Godot camera preview](../docs/godot-camera.png)
 
 ## 接入你自己的 Godot 项目
 
@@ -59,7 +69,7 @@ func _ready() -> void:
         c.draw_string(ThemeDB.fallback_font, Vector2(20, 200), "HELLO LED", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color.WHITE)
 
     canvas.set_resolution(128, 256)                 # 支持 32 的倍数、≤128 个 32×32 模组
-    canvas.set_hardware({"daylight": 0.85, "glass": 1.0, "pwmMode": 1})
+    canvas.set_hardware({"daylight": 0.85, "glass": 1.0, "pwmMode": 1, "hotAge": 1.0})
     canvas.set_exposure(0.45)
 
     canvas.tap.connect(func(pos: Vector2) -> void: print("tap at logical ", pos))
@@ -76,8 +86,63 @@ screen.size = Vector2(384, 768)
 add_child(screen)
 screen.set_resolution(128, 256)
 screen.set_surface_texture(some_viewport.get_texture())  # 任意 Texture2D
-screen.set_hardware({"glass": 1.0, "daylight": 0.6, "seam": 1.0})
+screen.set_hardware({"glass": 1.0, "daylight": 0.6, "seam": 1.0, "camera": 1})
 ```
+
+## 渲染管线（与 Web 版对等）
+
+```text
+输入 Texture2D / VirtualCanvasViewport（逻辑分辨率）
+   │
+   ├─► SceneStats           每 32×32 模组一个 texel（16×16 采样，sqrt 编码回读）
+   │                         CPU 解码 → modLoad / avgRGB / loadTarget
+   │
+   ├─► Scan0/1 ping-pong    行扫描揭露 + driverDelay 列斜切（scanHz=0 直通）
+   ├─► Burn0/1 ping-pong    烧屏累积（RGBA16F，浮点累积不丢小增量）
+   │
+   ▼
+Emit0/1 (逻辑分辨率, RGBA16F)  ← CPU 动态状态：模组热场 / rail / hotAge / modSag
+   │  驱动 IC、PWM/BCM/打散、低电流漂移、烧屏残影、坏点/弱灯/常亮/闪烁/
+   │  坏行/坏列/坏模组/坏点簇、逐灯&模组公差、二维热场、IR 压降/纹波、
+   │  老化、响应拖尾（prevEmit ping-pong + responseMs）
+   ▼
+BloomPre（阈值/knee 降采样）→ 4 级 Down → 可分离 H/V 高斯模糊（RGBA16F）
+   │
+   ▼
+PanelViewport (输出尺寸, RGBA16F)  ← PRESENT
+   │  解析灯珠坐标折射视差、模组装配误差、Mura、视角指向性、
+   │  封装/引线框架/反光杯、三芯片 R|G|B、电容串扰（采样真实 EMIT 邻格）、
+   │  4 级 Bloom（0.24/0.17/0.10/0.055）、LED→sRGB 色域转换
+   ▼
+GlassViewport (输出尺寸)  ← GLASS
+   │  盖板透射/色散、Beer-Lambert 吸收、倒角、灰尘/划痕/指纹、
+   │  菲涅尔环境反射 + 自然光窗面反射（色温/方向）、双面重影、
+   │  AG 雾度（B3/B4 → LED2SRGB）、曝光与 tone map
+   ▼
+Display（TextureRect；camera 开启时挂 CAM ShaderMaterial）
+      CAM：手持微抖/果冻、桶形畸变+色差、对焦呼吸/柔化/锐化、
+           PWM 滚动条带、行扫描暗带、纹波水波、扫描行微纹+暗角、
+           镜头鬼影、CFA 串色、AE/AWB、4:2:0 色度块+量化噪声+传感器颗粒
+```
+
+每帧 CPU 流程（`LedScreen._process`）：读取 `SceneStats` → `_update_thermal`（模组 RC、四邻域扩散、边缘散热、热点老化、rail 瞬态）→ `_update_cam_isp`（AE/AWB）→ `_update_burn`（累计 ≥0.09s 累积一步）→ `_update_scan`（ping-pong 扫描/直通切换）→ `_compute_power_sag`（顶部汇流排、列向叠加、横向母线压降）→ 上传 RGBAF 模组状态纹理 → 调度 EMIT ping-pong → 绑定 Pre/Panel/CAM uniform。
+
+- Burn / Emit / Bloom / Panel 的 `SubViewport` 开启 `use_hdr_2d = true`，在 OpenGL 4.5 Compatibility 下得到浮点渲染目标（与 Web 的 RGBA16F 路径对应）。
+- 所有 Pass 的尺寸/uniform 随分辨率和控件尺寸动态更新，无 128×256 硬编码。
+
+## 硬件参数（43 键全部生效）
+
+`LedHardware.DEFAULT_HARDWARE` 与 `src/hardware.js` 的键名、默认值、类型和钳制范围一致；未知键忽略，非法值钳制。
+
+| 分组 | 参数（默认值） | 状态 |
+| --- | --- | --- |
+| 缺陷 | `deadPixels=0`、`weakPixels=0`、`stuckPixels=0`、`blinkPixels=0`、`deadClusters=0`、`deadRows=0`、`deadCols=0`、`moduleFail=0` | 已实现（EMIT Pass 程序化缺陷，注入即生效） |
+| 光学/结构 | `tolerance=1`、`seam=1`、`bloom=1`、`viewAngle=1`、`ghosting=1`、`mura=1`、`assembly=1`、`lowDrive=1` | 已实现（逐灯/模组公差、拼缝、4 级 Bloom、视角、EMIT 邻格串扰、Mura、装配误差、低电流漂移） |
+| 驱动/灰度 | `driverIC=1`、`pwmBits=11`、`pwmMode=0`（PWM / BCM / 打散）、`dimMode=1`、`brightness=1`、`agingHours=0` | 已实现（驱动 IC 非理想性、PWM/BCM/打散、电流/PWM/混合调光、老化衰减） |
+| 动态/时序 | `thermal=1`、`heatTau=5.5`、`irDrop=1`、`ripple=1`、`responseMs=30`、`scanHz=24`、`driverDelay=1`、`burnIn=0`、`hotAge=0` | 已实现（模组热场 RC+扩散+散热、热点动态老化、IR 压降/纹波、灯珠响应拖尾、行扫描揭露+斜切、烧屏累积与显示） |
+| 盖板玻璃 | `glass=1`、`glassThickness=1`、`glassRough=1`、`glassReflect=1`、`glassDirt=0.4` | 已实现（折射视差/色散、Beer-Lambert 吸收、菲涅尔环境反射、双面重影、AG 雾度、灰尘/划痕/油污、倒角） |
+| 自然光 | `daylight=0`、`daylightTemp=5600`、`daylightAngle=135` | 已实现（天空漫射、窗面/窗棂反射、色温、面纱眩光与对比度下降、玻璃边缘散射） |
+| 拍屏 | `camera=0`、`cameraStrength=1`、`pwmFreq=360`、`isp=1` | 已实现（完整 CAM Pass + AE/AWB + 自调光占空比条带 + 电源纹波水波） |
 
 ## API 速查
 
@@ -104,95 +169,71 @@ screen.set_hardware({"glass": 1.0, "daylight": 0.6, "seam": 1.0})
 | --- | --- |
 | `resolution: Vector2i` / `set_resolution(w, h) -> bool` | LED 点阵逻辑分辨率，默认 `128×256` |
 | `exposure: float` / `set_exposure(v)` | 曝光系数，默认 `0.45` |
-| `set_surface_texture(texture: Texture2D)` / `get_surface_texture()` | 设置输入画面；`null` 会保留为黑色采样（需传有效纹理） |
-| `set_hardware(patch)` / `get_hardware()` / `reset_hardware()` | 硬件参数接口，同 Web 版 |
+| `set_surface_texture(texture: Texture2D)` / `get_surface_texture()` | 设置输入画面；`null` 视为黑色输入 |
+| `set_hardware(patch)` / `get_hardware()` / `reset_hardware()` | 硬件参数接口，同 Web 版；切换分辨率时按分辨率上限钳制 |
+| `dim_duty() -> float` | 按 `dimMode` 计算当前调光占空比（0=满占空比，1=线性，2=gamma 0.65） |
+| `clear_burn_in()` | 清除烧屏累积与热点动态老化（`modAge`） |
+| `reset_thermal_state()` | 重置模组负载/热场/rail/EMIT 拖尾历史 |
+| `complete_scan_immediate()` | 立即结束当前行扫描并直通显示（切到 `scanHz<=0` 时自动调用） |
+| `advance(dt)` | 手动推进热场/相机 ISP/烧屏一步（确定性测试/离线截图） |
+| `get_state() -> Dictionary` | 读取 `load`、`load_target`、`heat`、`rail`、`scan_active`、`camera`、`sim_time`、`resolution`、`modules`、`mod_heat`、`mod_sag`、`mod_age`、`cam_ae`、`cam_awb`、`emit_frames`、`hardware` |
 | 信号 `resolution_changed(width, height)` / `hardware_changed` | 状态变更通知 |
 
 ### 分辨率规则
 
 与 Web 版一致：宽高均为 `32` 的整数倍，至少 `32×32`，`(w/32)*(h/32) ≤ 128` 个模组。预设：`64×128`、`128×128`、`128×256`、`256×256`、`256×512`。
 
-## 硬件参数
+## 与 Web 版的实现差异
 
-`LedHardware.DEFAULT_HARDWARE` 共 42 个键，默认值、类型和钳制范围与 `src/hardware.js` 对齐；未知键忽略，非法值钳制到范围内。
-
-| 分组 | 参数（默认值） | Godot v1 状态 |
-| --- | --- | --- |
-| 缺陷 | `deadPixels=0`、`weakPixels=0`、`stuckPixels=0`、`blinkPixels=0`、`deadClusters=0`、`deadRows=0`、`deadCols=0`、`moduleFail=0` | 已实现（程序化静态缺陷，注入即生效） |
-| 光学/结构 | `tolerance=1`、`seam=1`、`bloom=1`、`viewAngle=1`、`ghosting=1`、`mura=1`、`assembly=1` | 已实现（逐灯/模组公差、拼缝、视角、串扰余辉、Mura、装配误差、Bloom） |
-| 驱动/灰度 | `driverIC=1`、`pwmBits=11`、`pwmMode=0`（PWM / BCM / 打散）、`dimMode=1`、`brightness=1`、`lowDrive=1`、`agingHours=0` | 已实现（静态驱动误差、量化/BCM/打散、调光、低电流漂移、老化衰减） |
-| 盖板玻璃 | `glass=1`、`glassThickness=1`、`glassRough=1`、`glassReflect=1`、`glassDirt=0.4` | 已实现（折射视差/色散、Beer-Lambert 吸收、菲涅尔环境反射、双面重影、AG 雾度、灰尘/划痕/油污、倒角） |
-| 自然光 | `daylight=0`、`daylightTemp=5600`、`daylightAngle=135` | 已实现（天空漫射、窗面/窗棂反射、色温、面纱眩光与对比度下降、玻璃边缘散射） |
-| 拍屏 | `camera=0`、`cameraStrength=1` | 部分实现：仅增强玻璃反光；相机 AE/AWB、PWM 条带、滚动快门与 ISP 未移植 |
-| 动态/时序（schema 保留） | `pwmFreq=360`、`scanHz=24`、`thermal=1`、`heatTau=5.5`、`irDrop=1`、`ripple=1`、`driverDelay=1`、`responseMs=30`、`burnIn=0`、`isp=1`、`hotAge=0` | 仅接收并钳制参数，v1 shader 暂未消费（无动态热场、IR 压降、电源纹波、扫描线刷新、响应拖尾、烧屏累积） |
-
-## 渲染管线
-
-```text
-CanvasItem / 2D 绘制
-      │
-      ▼
-SubViewport「VirtualCanvasViewport」 (逻辑分辨率，如 128×256)
-      │  ViewportTexture
-      ├──────────────► SubViewport「BloomViewport」 (半分辨率，13-tap 模糊)
-      │                        │ ViewportTexture
-      ▼                        ▼
-SubViewport「PanelViewport」 (输出分辨率，如 336×672；Shader: led_panel.gdshader)
-      │  合并静态 EMIT + PRESENT：透视、三芯片子像素、装配、公差/缺陷、Mura、拼缝、
-      │  视角、PWM/BCM/打散、灰度量化、低电流漂移、老化、串扰、Bloom；输出 8-bit × 1/4 HDR
-      ▼
-Shader: led_glass.gdshader (全屏盖板玻璃 + 曝光/色调映射)
-      │
-      ▼
-Control 输出
-```
-
-- 半分辨率 Bloom 与 Panel 都在 `SubViewport` 中渲染；Panel 输出使用 `1/4` 固定 HDR 缩放写入 8-bit 目标，以兼容 `gl_compatibility` / Web 导出。
-- `led_panel.gdshader` 合并了 Web 版的静态 `EMIT` + `PRESENT`，`led_glass.gdshader` 对应 Web 版 `GLASS`（去掉了独立的 `CAM` Pass）。
-- 参数命名与 Web 版保持一致；`u_grid`、`u_cell_px` 等 uniform 均随分辨率/控件尺寸动态更新，不包含 128×256 硬编码。
-
-## 与 Web 版的差异（v1）
-
-- **未移植动态模拟**：Web 版的模组热场 RC 扩散与热点老化、供电 IR 压降/纹波、逐行扫描刷新与斜切、灯珠响应拖尾、烧屏累积、相机 ISP/拍屏条带；Godot v1 是静态/程序化画面模型。对应参数仍可设置（schema 一致），但当前不会影响画面。
-- **HDR 存储**：Panel 中间结果使用 8-bit × 1/4 存储，而非 WebGL 的 `RGBA16F`，极端高光动态范围略窄。
-- **拍屏模式**：仅保留玻璃反光增强，没有完整拍屏 Pass。
-- **编辑器集成**：`plugin.gd` 为占位，节点以 `class_name` 形式提供，可在场景树中通过“添加节点 → 实例化脚本”或代码创建。
+- **模组负载统计**：Web 在 CPU 上逐像素累加 `sceneBuf`；Godot 用 `led_stats.gdshader` 每 32×32 模组采样 16×16 点（256 样本）求得平均后回读，属于统计采样近似，视觉与热场响应一致。
+- **渲染目标**：Godot 通过 `SubViewport.use_hdr_2d = true` 获得浮点中间缓冲（Burn/Emit/Bloom/Panel）；最终 Glass 输出为 8-bit LDR（已做 tone map + 1/2.2 编码）。
+- **编辑器集成**：`plugin.gd` 仍为占位，节点以 `class_name` 形式提供，可通过代码创建或“添加节点 → 实例化脚本”使用。
 
 ## 测试
 
-`tests/smoke_test.gd` 在 headless 模式下覆盖：
-
-- 硬件默认值、钳制、整数/布尔转换、未知键忽略
-- 分辨率校验、预设表、模组上限
-- `LedVirtualCanvas` 初始化、分辨率切换与非法尺寸拒绝、硬件参数转发、内嵌 `LedScreen` 同步
-- Panel/Bloom/Glass shader 的纹理 uniform 绑定（防止未绑定 Bloom 导致过曝）
-- 曝光钳制、触摸坐标映射到逻辑画布坐标
-- 节点树帧处理与 `SubViewport` 尺寸同步
-
 ```bash
+# 逻辑/接口（headless，无需 GPU）
 godot --headless --path godot --script res://tests/smoke_test.gd
-# 期望输出：[result] ALL PASS
+# 真实 OpenGL 渲染 Pass（需 Xvfb / 桌面 OpenGL）
+LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 900x700x24" \
+  godot --path godot --rendering-driver opengl3 --resolution 700x700 \
+  --script res://tests/render_test.gd
 ```
+
+- `tests/smoke_test.gd`：硬件默认值/钳制/未知键、分辨率校验与预设、虚拟画布/手势映射、曝光钳制、新管线纹理与 4 级 Bloom uniform 绑定、dimMode 三种占空比、CAM 开关、热场/压降/烧屏推进、状态快照字段。
+- `tests/render_test.gd`：真实 OpenGL 渲染下验证 SceneStats 回读得到场景负载、热场升温、EMIT 执行、烧屏浮点累积、RGBAF 模组状态上传、行扫描启动、相机 AE 自适应。
+- `capture_demo.gd`：离线生成默认/自然光/拍屏/分辨率/缺陷等场景截图，用于目视回归。
+
+期望输出均为 `[result] ALL PASS`。
 
 ## 目录结构
 
 ```text
 godot/
-├── project.godot
+├── project.godot                 # Godot 4.8, gl_compatibility
 ├── addons/led_physical_screen/
 │   ├── plugin.cfg / plugin.gd
-│   ├── led_hardware.gd          # 硬件 schema、分辨率规则与预设
-│   ├── led_screen.gd            # Bloom → Panel → Glass 多 SubViewport 渲染节点
-│   ├── led_virtual_canvas.gd    # 虚拟画布 + 手势输入
+│   ├── led_hardware.gd           # 43 键硬件 schema、分辨率规则与预设
+│   ├── led_virtual_canvas.gd     # 虚拟画布 + 手势输入
+│   ├── led_screen.gd             # 完整多 Pass 管线与 CPU 动态模拟
 │   └── shaders/
-│       ├── led_bloom.gdshader
-│       ├── led_panel.gdshader
-│       └── led_glass.gdshader
+│       ├── led_scan.gdshader     # 行扫描揭露 + driverDelay 斜切
+│       ├── led_burn.gdshader     # 烧屏累积
+│       ├── led_stats.gdshader    # 模组负载/平均色统计
+│       ├── led_emit.gdshader     # 驱动/缺陷/公差/热场/电源/老化/拖尾
+│       ├── led_pre.gdshader      # Bloom 阈值预滤波
+│       ├── led_down.gdshader     # Bloom 2×2 降采样
+│       ├── led_bloom.gdshader    # 可分离 9-tap 高斯模糊
+│       ├── led_panel.gdshader    # PRESENT：灯珠物理成像 + 4 级 Bloom 合成
+│       ├── led_glass.gdshader    # GLASS：盖板/自然光/雾度/tone map
+│       └── led_camera.gdshader   # CAM：拍屏与相机 ISP
 ├── demo/
-│   ├── main.tscn                # 可直接运行的演示场景
+│   ├── main.tscn                 # 演示场景
 │   └── main.gd
-├── tests/smoke_test.gd
-└── tools/capture_demo.gd        # 渲染并保存 demo 截图
+├── tests/
+│   ├── smoke_test.gd             # headless 逻辑测试
+│   └── render_test.gd            # OpenGL 渲染测试
+└── tools/capture_demo.gd         # 渲染并保存 demo 截图
 ```
 
 许可证与仓库根目录一致（MITNC-1.0）。
