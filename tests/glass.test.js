@@ -100,7 +100,7 @@ describe('glass pass shader contract', () => {
     for (const term of [
       'if (glassK <= 0.0005)',
       'fresnel = 0.04 + 0.96 * pow(1.0 - cosT, 5.0)',
-      'envRadiance(envP, rough)',
+      'reflectEnv(R, rough, dayK, dayTint, dayDir, micro)',
       'transTint = exp(-absorb * opticalPath',
       'ghostVec = vec2(0.90, 0.48) * cellP * thick',
       'texture(uB3',
@@ -117,24 +117,43 @@ describe('glass pass shader contract', () => {
     }
   });
 
+  it('GLASS samples direction-space reflections on a curved rim instead of a 2D overlay', () => {
+    for (const term of [
+      'vec3 V = normalize(vec3(-tilt.x * 0.52, -tilt.y * 0.52, 1.0));',
+      'vec3 N = normalize(vec3(tilt.x * 0.42 * curveK, tilt.y * 0.42 * curveK, 1.0));',
+      'vec3 R = reflect(-V, N);',
+      'vec2 envCoords(vec3 r)',
+      'float az = atan(r.x, r.z);',
+      'float el = asin(clamp(r.y, -1.0, 1.0));',
+      'vec3 reflectEnv(vec3 refl, float rough, float dayK, vec3 tint, vec2 dayDir, float micro)',
+      'vec3 envFront = reflectEnv(R, rough, dayK, dayTint, dayDir, micro);',
+      'reflectEnv(rb1, rough + 0.35, dayK, dayTint, dayDir, micro)',
+      'float tube = 1.0 - smoothstep(-soft * 0.8, soft * 0.8, sdRoundBox(qr, vec2(0.125, 0.026 + 0.010 * r), 0.020));',
+      'vec2 backShift = tilt * (0.006 + 0.008 * thick) + agJit * (0.012 * (rough + 0.35));',
+    ]) {
+      expect(GLASS_FRAG, term).toContain(term);
+    }
+    expect(GLASS_FRAG).not.toContain('daylightEnv(envP');
+  });
+
   it('GLASS models natural daylight reflection, contrast washout and dirt/edge lighting', () => {
     for (const term of [
       'uniform float uDaylight;',
       'uniform float uDaylightTemp;',
       'uniform float uDaylightAngle;',
       'vec3 daylightTint(float kelvin)',
-      'vec3 daylightEnv(vec2 p, float rough, vec3 tint, vec2 dir, float aspect)',
+      'vec3 dayEnvDir(vec2 ang, float rough, vec3 tint, vec2 dir, float micro)',
       'float sdRoundBox(vec2 p, vec2 b, float r)',
-      'daylightEnv(envP, rough, dayTint, dayDir, aspect) * dayK',
-      'daylightEnv(eb1, rough + 0.35, dayTint, dayDir, aspect) * dayK',
-      'vec2 hs = vec2(0.102, 0.180);',
-      '1.0 - smoothstep(barW * 0.50, barW, abs(q.x + 0.003))',
-      'col += tint * inWin * pane * 4.2 * (1.0 - 0.90 * frame);',
-      'col += tint * inWin * sun * 4.6',
+      'vec2 wc = vec2(dir.x * 0.37, dir.y * 0.27);',
+      'vec2 hs = vec2(0.185, 0.235);',
+      '1.0 - smoothstep(barW * 0.50, barW, abs(q.x + 0.006))',
+      'col += tint * inWin * pane * 26.0 * (1.0 - 0.90 * frame);',
+      'col += tint * inWin * sun * 60.0',
+      'col += tint * inWin * edgeHi * 5.0',
       'dirtScatter += dayTint * dayK',
       'vec3 veilLin = dayTint * dayK',
       'edgeGlow += dayTint * edgeSpec * dayK',
-      'reflCol + dirtScatter + edgeGlow + veilLin + rimGlow',
+      'reflCol + dirtScatter + edgeGlow + veilLin',
       'float dayK = dayAmt * glassK;',
     ]) {
       expect(GLASS_FRAG, term).toContain(term);
