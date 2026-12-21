@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>LED 物理屏 · Godot 4.8 Web 演示</title>
+		<style>
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+body {
+	color: white;
+	background-color: black;
+	overflow: hidden;
+	touch-action: none;
+}
+
+#canvas {
+	display: block;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+#status, #status-splash, #status-progress {
+	position: absolute;
+	left: 0;
+	right: 0;
+}
+
+#status, #status-splash {
+	top: 0;
+	bottom: 0;
+}
+
+#status {
+	background-color: $GODOT_SPLASH_COLOR;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	visibility: hidden;
+}
+
+#status-splash {
+	max-height: 100%;
+	max-width: 100%;
+	margin: auto;
+}
+
+#status-splash.show-image--false {
+	display: none;
+}
+
+#status-splash.fullsize--true {
+	height: 100%;
+	width: 100%;
+	object-fit: contain;
+}
+
+#status-splash.use-filter--false {
+	image-rendering: pixelated;
+}
+
+#status-progress, #status-notice {
+	display: none;
+}
+
+#status-progress {
+	bottom: 10%;
+	width: 50%;
+	margin: 0 auto;
+}
+
+#status-notice {
+	background-color: #5b3943;
+	border-radius: 0.5rem;
+	border: 1px solid #9b3943;
+	color: #e0e0e0;
+	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+	line-height: 1.3;
+	margin: 0 2rem;
+	overflow: hidden;
+	padding: 1rem;
+	text-align: center;
+	z-index: 1;
+}
+
+		/* WebGL2 fallback page (for embedded browsers with WebGL disabled). */
+		#fallback {
+			position: fixed;
+			inset: 0;
+			overflow: auto;
+			background: radial-gradient(120% 90% at 50% 0%, #0d1a3d 0%, #070b16 55%, #05070f 100%);
+			color: #e8f2ff;
+			font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", Arial, sans-serif;
+			box-sizing: border-box;
+			padding: 28px 24px 36px;
+			z-index: 10;
+		}
+		#fallback[hidden] { display: none !important; }
+		.fb-wrap { max-width: 980px; margin: 0 auto; }
+		.fb-badge {
+			display: inline-block;
+			padding: 4px 10px;
+			border-radius: 999px;
+			border: 1px solid rgba(255, 145, 160, 0.55);
+			background: rgba(255, 93, 115, 0.14);
+			color: #ffb3bf;
+			font-size: 12px;
+			letter-spacing: 0.04em;
+			margin-bottom: 12px;
+		}
+		.fb-title { margin: 0 0 10px; font-size: 24px; line-height: 1.3; font-weight: 700; color: #f2f7ff; }
+		.fb-desc { margin: 0 0 14px; font-size: 14px; line-height: 1.75; color: #b7c8e8; }
+		.fb-steps { margin: 0 0 18px; padding-left: 20px; font-size: 13px; line-height: 1.9; color: #cfe0ff; }
+		.fb-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+		.fb-btn {
+			appearance: none;
+			border: 0;
+			border-radius: 8px;
+			padding: 10px 16px;
+			font-size: 14px;
+			font-family: inherit;
+			cursor: pointer;
+			text-decoration: none;
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			line-height: 1.2;
+		}
+		.fb-btn.primary { background: linear-gradient(135deg, #3cc8ff, #5a7bff); color: #041020; font-weight: 700; }
+		.fb-btn.secondary { background: rgba(99, 231, 255, 0.10); border: 1px solid rgba(99, 231, 255, 0.35); color: #9be9ff; }
+		.fb-url {
+			display: block;
+			width: 100%;
+			box-sizing: border-box;
+			padding: 9px 12px;
+			border-radius: 8px;
+			background: rgba(5, 10, 22, 0.72);
+			border: 1px solid rgba(142, 167, 214, 0.22);
+			color: #8ea7d6;
+			font-size: 12px;
+			word-break: break-all;
+			margin-bottom: 18px;
+			user-select: all;
+		}
+		.fb-shot-card {
+			border: 1px solid rgba(99, 231, 255, 0.18);
+			border-radius: 12px;
+			background: rgba(7, 11, 22, 0.72);
+			padding: 10px;
+			box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+		}
+		.fb-shot-card img { display: block; width: 100%; height: auto; border-radius: 7px; }
+		.fb-caption { margin-top: 8px; font-size: 12px; color: #7288b3; text-align: center; }
+		.fb-note { margin-top: 12px; font-size: 12px; color: #7288b3; line-height: 1.7; }
+		</style>
+		$GODOT_HEAD_INCLUDE
+	</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<div id="status">
+			<img id="status-splash" class="$GODOT_SPLASH_CLASSES" src="$GODOT_SPLASH" alt="">
+			<progress id="status-progress"></progress>
+			<div id="status-notice"></div>
+		</div>
+
+		<div id="fallback" hidden>
+			<div class="fb-wrap">
+				<div class="fb-badge">WebGL2 未启用</div>
+				<h1 class="fb-title">当前浏览器无法运行 Godot Web 版</h1>
+				<p class="fb-desc">豆包内置浏览器的 WebView 禁用了 WebGL2，而 Godot 4.8 的 Web 导出必须依赖 WebGL2。这是浏览器环境限制，不是页面故障。</p>
+				<ol class="fb-steps">
+					<li>点击下方按钮，在 <strong>Microsoft Edge</strong> 中打开完整可交互版本；</li>
+					<li>或复制页面链接，粘贴到 Chrome / Edge 地址栏打开。</li>
+				</ol>
+				<div class="fb-actions">
+					<a id="open-edge" class="fb-btn primary" href="#">在 Microsoft Edge 中打开</a>
+					<button id="copy-url" class="fb-btn secondary" type="button">复制页面链接</button>
+				</div>
+				<code id="page-url" class="fb-url"></code>
+				<div class="fb-shot-card">
+					<img src="preview.png" alt="LED 物理屏 Godot 4.8 中文配置面板预览">
+					<div class="fb-caption">Godot 4.8 版效果：中文 43 项硬件配置面板 + 完整 LED / 盖板玻璃 / 拍屏管线</div>
+				</div>
+				<div class="fb-note">浏览器要求：支持 WebGL2 的 Chrome / Edge / Safari（桌面或手机系统浏览器）。豆包内置浏览器当前未开启 WebGL2，因此无法运行 Godot Web 导出。</div>
+			</div>
+		</div>
+
+		<script src="$GODOT_URL"></script>
+		<script>
+const GODOT_CONFIG = $GODOT_CONFIG;
+const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
+
+function hasWebGL2() {
+	try {
+		const testCanvas = document.createElement('canvas');
+		return !!testCanvas.getContext('webgl2');
+	} catch (err) {
+		return false;
+	}
+}
+
+function showWebGLFallback() {
+	const fallback = document.getElementById('fallback');
+	const status = document.getElementById('status');
+	const canvas = document.getElementById('canvas');
+	if (status) status.style.display = 'none';
+	if (canvas) canvas.style.display = 'none';
+	if (!fallback) return;
+	const pageUrl = location.href;
+	fallback.hidden = false;
+	const urlEl = document.getElementById('page-url');
+	if (urlEl) urlEl.textContent = pageUrl;
+	const edgeBtn = document.getElementById('open-edge');
+	if (edgeBtn) {
+		edgeBtn.href = 'microsoft-edge:' + pageUrl;
+		edgeBtn.addEventListener('click', (ev) => {
+			ev.preventDefault();
+			try {
+				window.location.href = 'microsoft-edge:' + pageUrl;
+			} catch (err) {
+				// Ignore: user can still copy the URL manually.
+			}
+		});
+	}
+	const copyBtn = document.getElementById('copy-url');
+	if (copyBtn) {
+		copyBtn.addEventListener('click', async () => {
+			let copied = false;
+			try {
+				if (navigator.clipboard && navigator.clipboard.writeText) {
+					await navigator.clipboard.writeText(pageUrl);
+					copied = true;
+				}
+			} catch (err) {
+				copied = false;
+			}
+			if (!copied && urlEl) {
+				const range = document.createRange();
+				range.selectNodeContents(urlEl);
+				const sel = window.getSelection();
+				sel.removeAllRanges();
+				sel.addRange(range);
+				try { document.execCommand('copy'); copied = true; } catch (err) {}
+			}
+			copyBtn.textContent = copied ? '已复制链接' : '请手动选择上方链接复制';
+			setTimeout(() => { copyBtn.textContent = '复制页面链接'; }, 2200);
+		});
+	}
+}
+
+(function () {
+	if (!hasWebGL2()) {
+		showWebGLFallback();
+		return;
+	}
+	const engine = new Engine(GODOT_CONFIG);
+	const statusOverlay = document.getElementById('status');
+	const statusProgress = document.getElementById('status-progress');
+	const statusNotice = document.getElementById('status-notice');
+
+	let initializing = true;
+	let statusMode = '';
+
+	function setStatusMode(mode) {
+		if (statusMode === mode || !initializing) {
+			return;
+		}
+		if (mode === 'hidden') {
+			statusOverlay.remove();
+			initializing = false;
+			return;
+		}
+		statusOverlay.style.visibility = 'visible';
+		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
+		statusMode = mode;
+	}
+
+	function setStatusNotice(text) {
+		while (statusNotice.lastChild) {
+			statusNotice.removeChild(statusNotice.lastChild);
+		}
+		const lines = text.split('\n');
+		lines.forEach((line) => {
+			statusNotice.appendChild(document.createTextNode(line));
+			statusNotice.appendChild(document.createElement('br'));
+		});
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		if (err instanceof Error) {
+			setStatusNotice(err.message);
+		} else if (typeof err === 'string') {
+			setStatusNotice(err);
+		} else {
+			setStatusNotice('An unknown error occurred.');
+		}
+		setStatusMode('notice');
+		initializing = false;
+	}
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+
+	if (missing.length !== 0) {
+		if (missing.length === 1 && missing[0].indexOf('WebGL2') !== -1) {
+			showWebGLFallback();
+			return;
+		}
+		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
+			let serviceWorkerRegistrationPromise;
+			try {
+				serviceWorkerRegistrationPromise = navigator.serviceWorker.getRegistration();
+			} catch (err) {
+				serviceWorkerRegistrationPromise = Promise.reject(new Error('Service worker registration failed.'));
+			}
+			Promise.race([
+				serviceWorkerRegistrationPromise.then((registration) => {
+					if (registration != null) {
+						return Promise.reject(new Error('Service worker already exists.'));
+					}
+					return registration;
+				}).then(() => engine.installServiceWorker()),
+				new Promise((resolve) => {
+					setTimeout(() => resolve(), 2000);
+				}),
+			]).then(() => {
+				window.location.reload();
+			}).catch((err) => {
+				console.error('Error while registering service worker:', err);
+			});
+		} else {
+			const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+			displayFailureNotice(missingMsg + missing.join('\n'));
+		}
+	} else {
+		setStatusMode('progress');
+		engine.startGame({
+			'onProgress': function (current, total) {
+				if (current > 0 && total > 0) {
+					statusProgress.value = current;
+					statusProgress.max = total;
+				} else {
+					statusProgress.removeAttribute('value');
+					statusProgress.removeAttribute('max');
+				}
+			},
+		}).then(() => {
+			setStatusMode('hidden');
+		}, displayFailureNotice);
+	}
+}());
+</script>
+
+	</body>
+</html>

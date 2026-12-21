@@ -56,11 +56,15 @@ Demo 场景（`demo/main.tscn`）右侧是中文控制面板，左侧是 `LedVir
 
 ```bash
 cd godot
+mkdir -p build/web
 godot --headless --export-release "Web" build/web/index.html
-# 产物在 godot/build/web/：index.html / index.js / index.wasm / index.pck 等
+cp web/preview.png build/web/preview.png   # 降级页使用的效果预览图
+# 产物在 godot/build/web/：index.html / index.js / index.wasm / index.pck / preview.png 等
 ```
 
-导出目录是一组静态文件，需要整目录部署（不能只传 `index.html`）。已在 Chromium 的 WebGL2（GL Compatibility）下验证：默认场景、三个配置页签、拍屏模式开关、自然光、滚动与重置等均可交互，无控制台报错。
+Web 导出使用自定义 HTML 壳 `web/shell.html`（已写入预设的 `html/custom_html_shell`）。设备不支持 WebGL2 时不再显示 Godot 默认英文报错，而是展示中文降级页：说明原因、提供「在 Microsoft Edge 中打开 / 复制页面链接」按钮，并附带 Godot 版中文面板预览图。`web/*` 已从 PCK 排除，仅 `preview.png` 需要随静态目录一起部署。
+
+导出目录是一组静态文件，需要整目录部署（不能只传 `index.html`）。已在 Chromium 下验证两条路径：WebGL2 可用时正常启动并交互（中文三个页签、拍屏开关、自然光、滚动与重置）；WebGL2 被禁用时展示中文降级页且无控制台报错。注意：豆包内置浏览器当前未启用 WebGL2，Godot Web 导出必须用 Chrome / Edge / 系统浏览器打开。
 
 ## 接入你自己的 Godot 项目
 
@@ -244,6 +248,9 @@ godot/
 │   ├── main.tscn                 # 演示场景
 │   ├── main.gd                   # 中文 43 项硬件配置面板与演示画面
 │   └── assets/ui_font.ttf        # Noto Sans CJK SC 子集字体（Web 中文显示）
+├── web/
+│   ├── shell.html                # Web 自定义 HTML 壳（WebGL2 检测 + 中文降级页）
+│   └── preview.png               # 降级页效果预览图（导出后复制到 build/web）
 ├── tests/
 │   ├── smoke_test.gd             # headless 逻辑测试
 │   └── render_test.gd            # OpenGL 渲染测试
